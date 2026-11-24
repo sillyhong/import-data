@@ -9,8 +9,12 @@ IMPORTGENIUS_DB_CONNECTION_LIMIT=10
 IMPORTGENIUS_RETRY_ATTEMPTS=4
 IMPORTGENIUS_COUNTRY=usa
 
-# Fill in a long random token for production task controls, then restart the API.
-# Enter the same token in the app confirmation dialog. External env takes priority.
+# Optional token for reading production customer details when the read-token setting is enabled.
+# This token is not used by task execution controls. External env takes priority.
 TASK_CONTROL_TOKEN=""
+
+# 客户明细由后端读取本文件配置，打开页面自动查询，无需输入读取令牌。
+# 设为 true 时要求读取令牌；任务执行和定时器控制不使用令牌。
+IMPORTGENIUS_ROBOT_READ_REQUIRE_TOKEN=false
 
 # Quote passwords containing #.

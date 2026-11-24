@@ -5,16 +5,18 @@ const { getRobotTask, validateRobotParams, assertRobotTaskAvailable, fixedFile }
 
 const EVENT_PREFIX = '__ROBOT_EVENT__';
 const LOCK_NAME = '.my-robot-task.lock';
+const SERVICE_LOCK_NAME = '.my-robot-appium.lock';
 const LISTS = [
   ['facebook', 'facebook/FBFriendLists.js'], ['instagram', 'ig/IGFriendLists.js'],
   ['tiktok', 'tt/FollowingListWebAlls.js'], ['email', 'email/emailLists.js'],
+  ['tiktok-android', 'tt/FollowingListAlls.js'],
 ];
 const FLAGS = ['hasUsed', 'hasUsed2', 'hasUsed3', 'hasChated', 'notFoundName', 'hasOverNumber', 'sendFailTip'];
 const COUNTS = ['total', 'validRecords', 'invalidRecords', 'uniqueIdentities', 'missingIdentity', 'duplicates', 'conflictingIdentities', 'contradictoryRecords', 'invalidFlagValues'];
 const CANDIDATES = ['expand', 'chat', 'emailFirst', 'emailSecond', 'emailThird'];
 
 function acquireRobotLock(root, taskId) {
-  const lockPath = path.join(root, LOCK_NAME);
+  const lockPath = path.join(root, taskId === 'robot.android.appium' ? SERVICE_LOCK_NAME : LOCK_NAME);
   const token = crypto.randomUUID();
   let fd;
   try {
@@ -58,7 +60,7 @@ function readStrictNames(filename) {
 }
 
 function identity(platform, record) {
-  const value = platform === 'email' ? record.email : platform === 'facebook' ? record.href || record.name : platform === 'tiktok' ? record.uniqueId || record.name : record.name;
+  const value = platform === 'email' ? record.email : platform === 'facebook' ? record.href || record.name : platform.startsWith('tiktok') ? record.id || record.uniqueId || record.name : record.name;
   return typeof value === 'string' ? value.trim().toLowerCase() : '';
 }
 
@@ -74,7 +76,7 @@ function countNames(platform, names) {
   const result = Object.fromEntries(COUNTS.map(key => [key, 0]));
   result.total = names.length;
   result.legacyFlags = Object.fromEntries(FLAGS.map(key => [key, 0]));
-  const candidates = platform === 'email' ? ['emailFirst', 'emailSecond', 'emailThird'] : ['expand', 'chat'];
+  const candidates = platform === 'email' ? ['emailFirst', 'emailSecond', 'emailThird'] : platform === 'tiktok-android' ? ['expand'] : ['expand', 'chat'];
   result.candidates = Object.fromEntries(candidates.map(key => [key, 0]));
   result.uniqueCandidates = { ...result.candidates };
   const identities = new Map();
@@ -120,6 +122,14 @@ function inspectRobotLists(root) {
   };
 }
 
+async function inspectStoredLists() {
+  const store = require('../../my-robot/storage');
+  await store.initialize();
+  return { platforms: await Promise.all(LISTS.map(async ([platform, filename]) => ({
+    platform, available: true, ...countNames(platform, await store.loadList(filename)),
+  }))) };
+}
+
 function safeCounts(value, keys) {
   return Object.fromEntries(keys.filter(key => Number.isSafeInteger(value?.[key]) && value[key] >= 0).map(key => [key, value[key]]));
 }
@@ -141,6 +151,10 @@ function safeReport(report) {
 function renderRobotEvent(event) {
   if (!event || typeof event !== 'object') return '';
   if (event.type === 'started') return '[客户开发] 已开始固定任务；脚本原始输出将被屏蔽，仅记录脱敏流程信息。\n';
+  if (event.type === 'ready') return `[客户开发] Appium 服务已就绪${event.reused === true ? '，复用已有服务' : ''}；独立服务持续运行，Ctrl+C 可请求终止。\n`;
+  if (event.type === 'tool-result' && /^reports\/[a-z0-9-]+_[0-9a-f-]{36}\.json$/.test(event.filename || '')) {
+    return `[客户开发] 工具结果已保存：my-robot/${event.filename}。名单工具默认预览；请查看报告中的 written/skipped 等实际结果。\n`;
+  }
   if (event.type === 'completed') {
     const counts = safeCounts(event.counts, ['submitted', 'scheduled', 'processed']);
     const labels = { submitted: '脚本报告的私信提交数', scheduled: '脚本报告的邮件预约数', processed: '脚本报告的种子处理数' };
@@ -200,7 +214,7 @@ async function runRobotTask(taskId, params = {}, options = {}) {
   const originalStderr = process.stderr.write;
   const emit = typeof options.onEvent === 'function' ? options.onEvent : event => originalStdout.call(process.stdout, `${EVENT_PREFIX}${JSON.stringify(event)}\n`);
   if (task.readOnly) {
-    const report = inspectRobotLists(root);
+    const report = await inspectStoredLists();
     emit({ type: 'inspect', report });
     return report;
   }
@@ -223,7 +237,13 @@ async function runRobotTask(taskId, params = {}, options = {}) {
     let timeout;
     try {
       const confirmed = await Promise.race([
-        Promise.resolve().then(() => typeof entry?.stopApp === 'function' ? entry.stopApp() : false),
+        Promise.resolve().then(async () => {
+          const results = await Promise.all([
+            typeof entry?.stopApp === 'function' ? entry.stopApp() : false,
+            require('../../my-robot/progress/session').cancelActive(),
+          ]);
+          return results[0];
+        }),
         new Promise(resolve => { timeout = setTimeout(() => resolve(false), 8000); }),
       ]);
       if (confirmed === true && !cleanupUnconfirmed) {
@@ -247,7 +267,19 @@ async function runRobotTask(taskId, params = {}, options = {}) {
     process.stderr.write = suppress;
     entry = require(fixedFile(root, task.sourceScript));
     if (typeof entry.startApp !== 'function') throw new Error('invalid-entry-export');
-    const counts = safeCounts(await entry.startApp(), ['submitted', 'scheduled', 'processed']);
+    const progress = require('../../my-robot/progress/session');
+    const runId = process.env.IMPORT_DATA_ROBOT_RUN_ID || crypto.randomUUID();
+    const result = await progress.runSession({ runId, taskId }, () => entry.startApp(task.legacyTool ? { write: params.write === true }
+      : task.id === 'robot.android.appium' ? { onReady: state => emit({ type: 'ready', reused: state.reused === true }) } : {}));
+    if (task.legacyTool && result !== undefined && !terminating) {
+      const directory = path.join(root, 'reports');
+      fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+      if (fs.lstatSync(directory).isSymbolicLink() || !fs.statSync(directory).isDirectory()) throw new Error('invalid-report-directory');
+      const filename = `${task.toolName}_${crypto.randomUUID()}.json`;
+      fs.writeFileSync(path.join(directory, filename), JSON.stringify(result, null, 2), { flag: 'wx', mode: 0o600 });
+      emit({ type: 'tool-result', filename: `reports/${filename}` });
+    }
+    const counts = safeCounts(result, ['submitted', 'scheduled', 'processed']);
     if (!terminating) emit({ type: 'completed', counts });
     return counts;
   } catch (error) {
@@ -274,4 +306,4 @@ async function runRobotTask(taskId, params = {}, options = {}) {
   }
 }
 
-module.exports = { runRobotTask, inspectRobotLists, acquireRobotLock, createRobotOutputFilter, renderRobotEvent, LOCK_NAME, EVENT_PREFIX, getRobotTask };
+module.exports = { runRobotTask, inspectRobotLists, acquireRobotLock, createRobotOutputFilter, renderRobotEvent, LOCK_NAME, SERVICE_LOCK_NAME, EVENT_PREFIX, getRobotTask };

@@ -1,0 +1,59 @@
+services:
+  enrichment:
+    build:
+      context: .
+    image: import-data-lead-enrichment:1.0.0
+    init: true
+    restart: "no"
+    command: ["check"]
+    environment:
+      LEAD_STORE_MODE: "file"
+      LEAD_STATE_DIR: "/data"
+      LEAD_SOURCE_FILE: "/input/source.json"
+      LEAD_SEARCH_TIERS: ${LEAD_SEARCH_TIERS:-}
+      LEAD_SEARCH_PROVIDER: ${LEAD_SEARCH_PROVIDER:-}
+      LEAD_SERPAPI_API_KEY: ${LEAD_SERPAPI_API_KEY:-}
+      LEAD_PROSPEO_API_KEY: ${LEAD_PROSPEO_API_KEY:-}
+      LEAD_CONTACT_PROVIDER: ${LEAD_CONTACT_PROVIDER:-prospeo}
+      LEAD_BUDGET_SCOPE: ${LEAD_BUDGET_SCOPE:-three-company-pilot}
+      LEAD_PILOT_SEARCH_LIMIT: ${LEAD_PILOT_SEARCH_LIMIT:-45}
+      LEAD_SERPAPI_HOURLY_LIMIT: ${LEAD_SERPAPI_HOURLY_LIMIT:-45}
+      LEAD_MAX_PEOPLE: ${LEAD_MAX_PEOPLE:-2}
+      LEAD_PILOT_CREDIT_LIMIT: ${LEAD_PILOT_CREDIT_LIMIT:-63}
+      LEAD_ALLOW_CONTACT_REVEAL: ${LEAD_ALLOW_CONTACT_REVEAL:-false}
+      LEAD_ALLOW_PHONE_REVEAL: ${LEAD_ALLOW_PHONE_REVEAL:-false}
+      LEAD_BRAVE_API_KEY: ${LEAD_BRAVE_API_KEY:-}
+      LEAD_APOLLO_API_KEY: ${LEAD_APOLLO_API_KEY:-}
+      LEAD_HUNTER_API_KEY: ${LEAD_HUNTER_API_KEY:-}
+      LEAD_ALLOW_PAID_ENRICHMENT: ${LEAD_ALLOW_PAID_ENRICHMENT:-false}
+      LEAD_ALLOW_EMAIL_VERIFICATION: ${LEAD_ALLOW_EMAIL_VERIFICATION:-false}
+      LEAD_BROWSER_ENABLED: ${LEAD_BROWSER_ENABLED:-true}
+      LEAD_MAX_SEARCHES: ${LEAD_MAX_SEARCHES:-24}
+      LEAD_MAX_PAGES: ${LEAD_MAX_PAGES:-15}
+      LEAD_DAILY_SEARCH_LIMIT: ${LEAD_DAILY_SEARCH_LIMIT:-1000}
+      LEAD_DAILY_PAGE_LIMIT: ${LEAD_DAILY_PAGE_LIMIT:-2000}
+      LEAD_DAILY_PEOPLE_SEARCH_LIMIT: ${LEAD_DAILY_PEOPLE_SEARCH_LIMIT:-100}
+      LEAD_DAILY_CONTACT_LIMIT: ${LEAD_DAILY_CONTACT_LIMIT:-60}
+      LEAD_DAILY_VERIFICATION_LIMIT: ${LEAD_DAILY_VERIFICATION_LIMIT:-60}
+      LEAD_REQUEST_TIMEOUT_MS: ${LEAD_REQUEST_TIMEOUT_MS:-15000}
+      LEAD_POLL_MS: ${LEAD_POLL_MS:-60000}
+    volumes:
+      - type: bind
+        source: ${LEAD_SOURCE_HOST_FILE:?Set LEAD_SOURCE_HOST_FILE to an absolute source JSON file path}
+        target: /input/source.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: volume
+        source: lead-enrichment-state
+        target: /data
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g,mode=1777
+    shm_size: "1gb"
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 30s
+
+volumes:
+  lead-enrichment-state:

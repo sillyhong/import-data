@@ -15,30 +15,18 @@ export const getTaskCatalog = () => request('/tasks');
 
 export const getImportGeniusBatches = country => request(`/tasks/importgenius/batches?country=${encodeURIComponent(country)}`);
 
-export const runTask = (taskId, params, control = {}) => request(`/tasks/${encodeURIComponent(taskId)}/run`, {
+export const runTask = (taskId, params) => request(`/tasks/${encodeURIComponent(taskId)}/run`, {
   method: 'POST',
-  headers: {
-    ...(control.token ? { 'X-Task-Control-Token': control.token } : {}),
-    ...(control.confirmed ? { 'X-Task-Confirmed': 'true' } : {}),
-  },
   body: JSON.stringify(params || {}),
 });
 
 export const getTaskRun = (taskId, runId) => request(`/tasks/${encodeURIComponent(taskId)}/runs/${encodeURIComponent(runId)}`);
 
-export const stopTask = (taskId, runId, control = {}) => request(`/tasks/${encodeURIComponent(taskId)}/runs/${encodeURIComponent(runId)}/stop`, {
+export const stopTask = (taskId, runId) => request(`/tasks/${encodeURIComponent(taskId)}/runs/${encodeURIComponent(runId)}/stop`, {
   method: 'POST',
-  headers: {
-    ...(control.token ? { 'X-Task-Control-Token': control.token } : {}),
-    ...(control.confirmed ? { 'X-Task-Confirmed': 'true' } : {}),
-  },
 });
 
-export const updateTaskScheduler = (action, control = {}, schedulerId) => request('/tasks/scheduler', {
+export const updateTaskScheduler = (action, schedulerId) => request('/tasks/scheduler', {
   method: 'POST',
-  headers: {
-    ...(control.token ? { 'X-Task-Control-Token': control.token } : {}),
-    ...(control.confirmed ? { 'X-Task-Confirmed': 'true' } : {}),
-  },
   body: JSON.stringify({ action, ...(schedulerId ? { schedulerId } : {}) }),
 });

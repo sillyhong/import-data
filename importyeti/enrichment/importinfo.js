@@ -2,24 +2,11 @@ const axios = require('axios');
 const cheerio = require('cheerio');
 const { getPool } = require('../database/db');
 const { cleanText, parseDate, parseNumber } = require('../crawler/parser');
-const { getRobotsRules, isAllowedByRobots } = require('../crawler/robots');
+const { parseRobots, isAllowedByRobots } = require('../crawler/robots');
+const { parseImportInfoProfileUrl } = require('./profileUrl');
 
 const BASE_URL = 'https://www.importinfo.com';
 const USER_AGENT = 'import-data-local/1.0';
-
-function parseImportInfoProfileUrl(value) {
-  let url;
-  try {
-    url = new URL(String(value || '').trim());
-  } catch (_) {
-    throw new Error(`Expected a public ImportInfo company profile URL: ${value}`);
-  }
-  if (url.protocol !== 'https:' || !['www.importinfo.com', 'importinfo.com'].includes(url.hostname.toLowerCase()) ||
-      !/^\/[a-z0-9][a-z0-9-]*\/?$/i.test(url.pathname) || url.search || url.hash) {
-    throw new Error(`Only public ImportInfo company profile URLs are accepted: ${value}`);
-  }
-  return `${BASE_URL}${url.pathname.replace(/\/$/, '')}`;
-}
 
 function normalizeLabel(value) {
   return cleanText(value).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -115,14 +102,7 @@ function parseManifestBlock($, root, sourceUrl) {
 
 function parseImportInfoProfile(html, sourceUrl) {
   const $ = cheerio.load(html);
-  const title = cleanText($('title').first().text()).toLowerCase();
-  const body = cleanText($('body').text()).toLowerCase();
-  if (title.includes('just a moment') || body.includes('verify you are human') || body.includes('checking your browser')) {
-    const error = new Error('ImportInfo returned an anti-bot challenge. The fetch stopped without attempting to bypass it.');
-    error.blocked = true;
-    error.statusCode = 403;
-    throw error;
-  }
+  assertPublicPage($);
 
   const records = [];
   $('.manifest').each((_, root) => {
@@ -132,16 +112,32 @@ function parseImportInfoProfile(html, sourceUrl) {
   return records;
 }
 
+function assertPublicPage($) {
+  const title = cleanText($('title').first().text()).toLowerCase();
+  const body = cleanText($('body').text()).toLowerCase();
+  if (/just a moment|access denied|attention required/.test(title) || /verify you are human|checking your browser|complete the security check/.test(body) || $('form[action*="challenge"], #challenge-form, .g-recaptcha, .h-captcha').length) {
+    const error = new Error('ImportInfo returned an anti-bot challenge. The fetch stopped without attempting to bypass it.');
+    error.blocked = true;
+    error.statusCode = 403;
+    throw error;
+  }
+}
+
 function normalizedBol(value) {
   return cleanText(value).toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
 
 function matchesRecord(row, record) {
   const rowBol = normalizedBol(row.bol_number);
-  const rowMaster = normalizedBol(row.master_bol_number);
+  const rowMaster = isMissing(row.master_bol_number) ? '' : normalizedBol(row.master_bol_number);
   const publicHouse = normalizedBol(record.bolNumber);
   const publicMaster = normalizedBol(record.masterBolNumber);
-  if (publicHouse) return rowBol.includes(publicHouse) || rowMaster === publicHouse;
+  if (rowMaster && publicMaster && rowMaster !== publicMaster) return false;
+  if (publicHouse) {
+    if (rowBol === publicHouse || rowMaster === publicHouse) return true;
+    // Some older parser results joined house and master identifiers in one cell.
+    return Boolean(publicMaster && (rowBol === publicHouse + publicMaster || rowBol === publicMaster + publicHouse));
+  }
   return Boolean(publicMaster && (rowMaster === publicMaster || rowBol === publicMaster));
 }
 
@@ -162,7 +158,10 @@ function isMissing(value) {
 
 async function saveMatchedRecord(connection, row, record) {
   const changes = {};
-  if (record.bolNumber && normalizedBol(row.bol_number).includes(normalizedBol(record.bolNumber))) {
+  const rowBol = normalizedBol(row.bol_number);
+  const houseBol = normalizedBol(record.bolNumber);
+  const masterBol = normalizedBol(record.masterBolNumber);
+  if (houseBol && (rowBol === houseBol || (masterBol && (rowBol === houseBol + masterBol || rowBol === masterBol + houseBol)))) {
     changes.bol_number = record.bolNumber;
   }
   if (record.masterBolNumber && isMissing(row.master_bol_number)) changes.master_bol_number = record.masterBolNumber;
@@ -216,48 +215,176 @@ async function saveMatchedRecord(connection, row, record) {
   }
 }
 
-async function fetchImportInfoProfile(profileUrl) {
-  const url = parseImportInfoProfileUrl(profileUrl);
-  const rules = await getRobotsRules(BASE_URL, USER_AGENT);
-  if (!isAllowedByRobots(url, rules)) {
-    const error = new Error(`ImportInfo robots.txt disallows ${url}; the request was stopped.`);
-    error.blocked = true;
-    error.statusCode = 403;
-    throw error;
+function requestUrl(value) {
+  const url = new URL(value, BASE_URL);
+  if (url.protocol !== 'https:' || !['www.importinfo.com', 'importinfo.com'].includes(url.hostname) || url.username || url.password || url.port || url.hash) {
+    throw Object.assign(new Error('ImportInfo redirected outside the approved public pages.'), { blocked: true });
   }
-
-  let response;
-  try {
-    response = await axios.get(url, {
-      timeout: 25000,
-      maxRedirects: 3,
-      responseType: 'text',
-      headers: { 'User-Agent': USER_AGENT, Accept: 'text/html,application/xhtml+xml', 'Accept-Language': 'en-US,en;q=0.8' },
-      validateStatus: status => status >= 200 && status < 500,
-    });
-  } catch (error) {
-    throw new Error(`ImportInfo request failed: ${error.message}`);
+  if (url.pathname === '/companies' && [...url.searchParams.keys()].every(key => key === 's')) {
+    url.hostname = 'www.importinfo.com';
+    return url.href;
   }
-  const finalUrl = response.request?.res?.responseUrl || url;
-  if (new URL(finalUrl).hostname !== 'www.importinfo.com') {
-    const error = new Error(`ImportInfo redirected outside the approved host: ${new URL(finalUrl).hostname}`);
-    error.blocked = true;
-    throw error;
-  }
-  if ([401, 403, 429].includes(response.status)) {
-    const error = new Error(`ImportInfo returned HTTP ${response.status}; no retry or access-control bypass was attempted.`);
-    error.blocked = true;
-    error.statusCode = response.status;
-    throw error;
-  }
-  if (response.status !== 200 || typeof response.data !== 'string') {
-    throw new Error(`Unexpected ImportInfo response: HTTP ${response.status}`);
-  }
-  return { url, records: parseImportInfoProfile(response.data, url) };
+  return parseImportInfoProfileUrl(url.href);
 }
 
-async function enrichFromImportInfo(profileUrl) {
-  const { url, records } = await fetchImportInfoProfile(profileUrl);
+function createImportInfoClient({ delayMs = 3000 } = {}) {
+  if (!Number.isSafeInteger(delayMs) || delayMs < 2000 || delayMs > 60000) throw new Error('ImportInfo delayMs must be between 2000 and 60000.');
+  let rulesPromise;
+  let lastRequestAt = 0;
+  const waitForInterval = async () => {
+    const waitMs = Math.max(0, delayMs - (Date.now() - lastRequestAt));
+    if (waitMs) await new Promise(resolve => setTimeout(resolve, waitMs));
+    lastRequestAt = Date.now();
+  };
+  const readRobots = async () => {
+    let url = `${BASE_URL}/robots.txt`;
+    for (let redirects = 0; redirects <= 3; redirects += 1) {
+      await waitForInterval();
+      console.log(`[ImportInfo][规则] 请求地址：${url}`);
+      const response = await axios.get(url, {
+        timeout: 15000, maxRedirects: 0, maxContentLength: 1024 * 1024, responseType: 'text',
+        headers: { 'User-Agent': USER_AGENT, Accept: 'text/plain,*/*;q=0.8' }, validateStatus: () => true,
+      }).catch(cause => { throw Object.assign(new Error(`Could not read ImportInfo robots.txt: ${cause.message}`), { url }); });
+      if ([301, 302, 303, 307, 308].includes(response.status) && response.headers.location) {
+        const next = new URL(response.headers.location, url);
+        if (next.protocol !== 'https:' || !['www.importinfo.com', 'importinfo.com'].includes(next.hostname) || next.pathname !== '/robots.txt' || next.search || next.hash || next.port || next.username || next.password) {
+          throw Object.assign(new Error('ImportInfo robots.txt redirected outside the approved host/path; stopped.'), { url });
+        }
+        url = next.href;
+        continue;
+      }
+      if (response.status === 404) return [];
+      if (response.status !== 200 || typeof response.data !== 'string' || /<(?:!doctype|html|form|script)[\s>]/i.test(response.data)) {
+        throw Object.assign(new Error(`ImportInfo robots.txt unavailable (HTTP ${response.status}); stopped.`), { statusCode: response.status, url });
+      }
+      return parseRobots(response.data, USER_AGENT);
+    }
+    throw new Error('ImportInfo robots.txt redirected too many times; stopped.');
+  };
+  const getRules = () => {
+    if (!rulesPromise) {
+      rulesPromise = readRobots().catch(error => {
+        error.blocked = true;
+        throw error;
+      });
+    }
+    return rulesPromise;
+  };
+  return {
+    async get(value) {
+      let url = requestUrl(value);
+      const rules = await getRules();
+      for (let redirects = 0; redirects <= 3; redirects += 1) {
+        if (!isAllowedByRobots(url, rules)) throw Object.assign(new Error(`ImportInfo robots.txt disallows ${url}; stopped.`), { blocked: true, statusCode: 403, url });
+        await waitForInterval();
+        console.log(`[ImportInfo][请求] ${url}`);
+        let response;
+        try {
+          response = await axios.get(url, {
+            timeout: 25000,
+            maxRedirects: 0,
+            maxContentLength: 8 * 1024 * 1024,
+            responseType: 'text',
+            headers: { 'User-Agent': USER_AGENT, Accept: 'text/html,application/xhtml+xml', 'Accept-Language': 'en-US,en;q=0.8' },
+            validateStatus: () => true,
+          });
+        } catch (cause) {
+          throw Object.assign(new Error(`ImportInfo request failed: ${cause.message}`), { networkFailure: true, url });
+        }
+        if ([401, 402, 403, 407, 423, 429, 430, 451, 456, 567].includes(response.status)) {
+          const retryAfter = response.headers['retry-after'];
+          const seconds = Number(retryAfter);
+          const retryAfterMs = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : Math.max(0, Date.parse(retryAfter) - Date.now()) || 0;
+          throw Object.assign(new Error(`ImportInfo returned HTTP ${response.status}; 本轮停止并保留检查点。`), { blocked: true, statusCode: response.status, retryAfterMs, url });
+        }
+        if ([301, 302, 303, 307, 308].includes(response.status) && response.headers.location) {
+          try { url = requestUrl(new URL(response.headers.location, url).href); } catch (error) {
+            error.blocked = true;
+            error.url = url;
+            throw error;
+          }
+          continue;
+        }
+        const isHtml = /text\/html|application\/xhtml\+xml/.test(String(response.headers['content-type'] || ''));
+        if (typeof response.data === 'string' && isHtml) {
+          try { assertPublicPage(cheerio.load(response.data)); } catch (error) { error.url = url; throw error; }
+        }
+        if (response.status !== 200 || typeof response.data !== 'string' || !isHtml) {
+          throw Object.assign(new Error(`Unexpected ImportInfo response: HTTP ${response.status}`), { statusCode: response.status, url });
+        }
+        return { url, html: response.data };
+      }
+      throw new Error('ImportInfo redirected too many times.');
+    },
+  };
+}
+
+async function fetchImportInfoProfile(profileUrl, client = createImportInfoClient()) {
+  const { url, html } = await client.get(parseImportInfoProfileUrl(profileUrl));
+  // A profile redirecting to a directory is not a company match.
+  parseImportInfoProfileUrl(url);
+  const $ = cheerio.load(html);
+  return { url, name: cleanText($('h1').first().text()), records: parseImportInfoProfile(html, url) };
+}
+
+function normalizeCompanyName(value) {
+  const aliases = { CO: 'COMPANY', LTD: 'LIMITED', CORP: 'CORPORATION', INC: 'INCORPORATED' };
+  return cleanText(value).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/&/g, ' AND ')
+    .toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim().split(/\s+/).map(word => aliases[word] || word).join(' ');
+}
+
+async function findImportInfoProfile(client, entity, knownProfileUrl) {
+  const name = cleanText(entity.name) || cleanText(entity.slug).replace(/-/g, ' ');
+  const expectedName = normalizeCompanyName(name);
+  if (expectedName.length < 3) return null;
+  const tried = new Set();
+  const tryProfile = async value => {
+    let url;
+    try { url = parseImportInfoProfileUrl(value); } catch (_) { return null; }
+    if (tried.has(url)) return null;
+    tried.add(url);
+    try {
+      const profile = await fetchImportInfoProfile(url, client);
+      tried.add(profile.url);
+      if (normalizeCompanyName(profile.name) === expectedName) return profile;
+      console.log(`[ImportInfo][查找] 名称不一致，跳过 ${profile.url}（${profile.name}）。`);
+      return null;
+    } catch (error) {
+      if (error.statusCode === 404 || error.statusCode === 410) return null;
+      throw error;
+    }
+  };
+  if (knownProfileUrl) {
+    const known = await tryProfile(knownProfileUrl);
+    if (known) return known;
+  }
+  const directoryUrl = new URL('/companies', BASE_URL);
+  directoryUrl.searchParams.set('s', name.slice(0, 512));
+  const { html } = await client.get(directoryUrl.href);
+  const $ = cheerio.load(html);
+  const matches = new Set();
+  $('table tbody tr td:first-child a[href]').each((_, element) => {
+    if (normalizeCompanyName($(element).text()) !== expectedName) return;
+    try { matches.add(parseImportInfoProfileUrl(new URL($(element).attr('href'), BASE_URL).href)); } catch (_) { /* Other directory links are ignored. */ }
+  });
+  if (matches.size > 1) {
+    console.log(`[ImportInfo][查找] ${name} 有多个同名档案，跳过自动匹配，可填写链接手动补充。`);
+    return null;
+  }
+  if (matches.size === 1) return tryProfile([...matches][0]);
+  // Bounded fallback for profiles not included in the public directory results.
+  const nameSlug = name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/['’]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const fallbackMatches = new Map();
+  for (const slug of [...new Set([nameSlug, entity.slug])].filter(value => typeof value === 'string' && /^[a-z0-9][a-z0-9-]*$/i.test(value)).slice(0, 2)) {
+    const profile = await tryProfile(`${BASE_URL}/${slug}`);
+    if (profile) fallbackMatches.set(profile.url, profile);
+  }
+  if (fallbackMatches.size === 1) return [...fallbackMatches.values()][0];
+  if (fallbackMatches.size > 1) console.log(`[ImportInfo][查找] ${name} 的候选地址对应多个同名档案，跳过自动匹配，可填写链接手动补充。`);
+  return null;
+}
+
+async function applyImportInfoProfile({ url, records }, { entityId } = {}) {
   if (!records.length) {
     console.log(`No public bill-of-lading detail blocks were available at ${url}.`);
     return { records: 0, matched: 0 };
@@ -266,6 +393,11 @@ async function enrichFromImportInfo(profileUrl) {
   const pool = getPool();
   const connection = await pool.getConnection();
   let matched = 0;
+  const updatedRows = new Set();
+  if (entityId !== undefined && !/^[1-9]\d*$/.test(String(entityId))) {
+    connection.release();
+    throw new Error('Invalid entityId for ImportInfo enrichment.');
+  }
   try {
     const recordsWithIdentifiers = records.map(record => {
       const identifiers = [record.bolNumber, record.masterBolNumber]
@@ -278,22 +410,25 @@ async function enrichFromImportInfo(profileUrl) {
       const identifiers = [...new Set(chunk.flatMap(item => item.identifiers))];
       const slots = identifiers.map(() => '?').join(',');
       const params = [...identifiers, ...identifiers, ...identifiers.map(value => `${value}%`), ...identifiers.map(value => `${value}%`)];
+      const entityClause = entityId === undefined ? '' : ' AND (company_entity_id = ? OR supplier_entity_id = ?)';
+      if (entityId !== undefined) params.push(entityId, entityId);
       const [rows] = await connection.execute(
         `SELECT id, bol_number, master_bol_number, arrival_date, supplier_country, entry_port, exit_port,
           weight_value, weight_unit, quantity_value, quantity_unit, product_description, source_url, raw_json
          FROM iy_shipments
-         WHERE bol_number IN (${slots}) OR master_bol_number IN (${slots})
+         WHERE (bol_number IN (${slots}) OR master_bol_number IN (${slots})
            OR bol_number LIKE ?${identifiers.length > 1 ? ' OR bol_number LIKE ?'.repeat(identifiers.length - 1) : ''}
-           OR master_bol_number LIKE ?${identifiers.length > 1 ? ' OR master_bol_number LIKE ?'.repeat(identifiers.length - 1) : ''}`,
+           OR master_bol_number LIKE ?${identifiers.length > 1 ? ' OR master_bol_number LIKE ?'.repeat(identifiers.length - 1) : ''})${entityClause}`,
         params
       );
       for (const item of chunk) {
         for (const row of rows) {
-          if (!matchesRecord(row, item.record)) continue;
+          if (updatedRows.has(row.id) || !matchesRecord(row, item.record)) continue;
           await connection.beginTransaction();
           try {
             await saveMatchedRecord(connection, row, item.record);
             await connection.commit();
+            updatedRows.add(row.id);
             matched += 1;
           } catch (error) {
             await connection.rollback();
@@ -309,4 +444,8 @@ async function enrichFromImportInfo(profileUrl) {
   return { records: records.length, matched };
 }
 
-module.exports = { parseImportInfoProfileUrl, parseImportInfoProfile, enrichFromImportInfo };
+async function enrichFromImportInfo(profileUrl) {
+  return applyImportInfoProfile(await fetchImportInfoProfile(profileUrl));
+}
+
+module.exports = { parseImportInfoProfileUrl, parseImportInfoProfile, enrichFromImportInfo, createImportInfoClient, findImportInfoProfile, applyImportInfoProfile };

@@ -4,7 +4,7 @@
 
 - `cli.js`: command-line entry point.
 - `crawler/`: robots checks, profile parsing and crawl/queue operations.
-- `enrichment/`: optional enrichment from public ImportInfo profiles.
+- `enrichment/`: optional ImportInfo enrichment from one specified company profile or automatic company matching in batches.
 - `database/db.js`: MySQL connection, schema initialization and index checks.
 - `database/migrations/`: canonical, versioned table DDL.
 - `database/bootstrap/`: database provisioning only; no duplicated table definitions.
@@ -31,7 +31,7 @@ Canonical variables from the process environment override the selected file. Wit
 
 Quote passwords containing `#`, for example `IMPORTYETI_LOCAL_DB_PASSWORD="replace#this"`. Connection-pool and crawler options can be kept in the selected file: `IMPORTYETI_DB_CONNECTION_LIMIT`, `IMPORTYETI_DELAY_MS`, `IMPORTYETI_TIMEOUT_MS`, `IMPORTYETI_USER_AGENT` and `IMPORTYETI_STORE_RAW_HTML`. Configuration reads do not copy all file entries into `process.env` or alter ImportGenius settings. See [config/README.md](../config/README.md) for the shared rules and field definitions.
 
-Start the local API with `npm run server:dev`; use `npm run server` for production. Production API startup automatically reads `TASK_CONTROL_TOKEN` from `config/.prod.importgenius`, including for ImportYeti task controls. Set a long random token there and enter the same value in the production confirmation dialog. Local task controls do not require a token. Restart the API after changing the token. An explicitly supplied process variable takes priority, even when empty; run `unset TASK_CONTROL_TOKEN` before restarting if a previous export is masking the file setting.
+Start the local API with `npm run server:dev`; use `npm run server` for production. ImportYeti production task controls retain an in-app confirmation and do not require `TASK_CONTROL_TOKEN`.
 
 Only the token is loaded into the service environment: `.prod.importyeti` is not a token source, and file values cannot change `TASK_ENV` or `NODE_ENV` or populate global database variables. `npm run start:all:dev` and `npm run start:all:prod` start the React development server with the corresponding API environment for local integration work. Keep the production API to one instance because it enables the collection schedules at startup. Task output remains in the repository-root `logs/tasks/` archive; historical `logs/scheduler/` records remain readable and cleanable from the app.
 
@@ -53,6 +53,33 @@ The refresh stage fills the unused queue capacity with completed profiles whose 
 
 The application scheduler runs this workflow once every four days with its own fixed parameters, separate from the manual form. It records scheduled runs in `logs/tasks/`, reports failures and access restrictions as failed runs, and retains completed data and queue checkpoints. The task page shows the next trigger and offers an independent start/stop control. Scheduling state survives API restarts; keep the deployment's scheduler state file when upgrading or moving the application. The exact interval/first-run policy is documented in the task scheduler section of the root README.
 
-This workflow collects publicly visible ImportYeti data and writes it directly to MySQL. ImportInfo enrichment still requires a specific company profile URL and remains a separate task; CSV export is also separate. The workflow stops when robots rules, HTTP 403/429 or a challenge restrict access, and does not automatically retry blocked targets.
+This workflow collects publicly visible ImportYeti data and writes it directly to MySQL. ImportInfo enrichment remains a separate task: leave its company URL empty to find matching profiles automatically, or supply a URL for one specified profile. Neither ImportInfo mode nor CSV export is automatically included in the four-day collection schedule. The workflow stops when robots rules, HTTP 403/429 or a challenge restrict access, and does not automatically retry blocked targets.
+
+## ImportInfo enrichment: automatic batch or one company URL
+
+On `/app/tasks` → **ImportYeti**, the **ImportInfo 公司档案链接** field is optional for **用 ImportInfo 补充匹配提单**:
+
+- **Empty URL:** select local company/supplier entities that have associated shipments, find matching ImportInfo company profiles, and supplement those entities' matching bills of lading. The batch uses the form's maximum target count, request interval and retry-failed setting. Defaults are 100 entities, a 3000 ms interval, and no automatic retry of saved failures; the supported limits are 1–1000 entities and 2000–60000 ms.
+- **Specified URL:** read that one public company profile through the existing single-profile workflow. Accepted URLs use HTTPS and a single company slug, for example `https://www.importinfo.com/gemtek-vietnam-corporation-limited`. The bare `importinfo.com` host is normalized to `www.importinfo.com`. Other hosts, search URLs with query parameters, credentials, fragments and custom ports remain invalid; nonempty URLs use the shared server-side parser before execution.
+
+Automatic discovery uses the public `/companies?s=<name>` directory and company-name/slug candidates. A normalized company name must match uniquely, and the selected profile's heading is checked before writing. Ambiguous names and unmatched companies do not trigger a guessed write. Supplementation is restricted to shipments associated with the current local entity whose bill of lading matches; it does not create unmatched shipments or change another entity's records. Directory lookups and profile requests share one request interval. The collector checks robots rules and does not request `/search` or `/manifest`.
+
+The batch automatically creates `iy_importinfo_enrichment` to retain each entity's matched URL, state and progress. Completed entities and lookups with no match have a four-day cooldown; newly stored shipments can make an entity eligible earlier. Ordinary failures are retried only when **重试失败目标** or `--retry-failed` is selected. An access restriction stops the batch immediately, retains its progress, and requires an explicit rerun after the 24-hour cooldown. Changing the batch size does not discard completed progress.
+
+```bash
+# Automatic batch in the local environment; no profile URL is supplied
+npm run importyeti:enrich-importinfo -- --max-targets 100 --delay-ms 3000
+
+# Retry saved ordinary failures in a later batch
+npm run importyeti:enrich-importinfo -- --max-targets 100 --retry-failed
+
+# Automatic batch using production database configuration
+npm run importyeti:production -- enrich-importinfo --max-targets 100 --delay-ms 3000
+
+# Read one specified company profile
+npm run importyeti:enrich-importinfo -- https://www.importinfo.com/gemtek-vietnam-corporation-limited
+```
+
+Batch option values are consumed as options and cannot be mistaken for a company URL. A nonempty invalid URL is rejected rather than silently switching to automatic mode. Only fields exposed by the public page are supplemented; HS codes are stored only when explicitly provided.
 
 Restart the backend or rerun the CLI after changing database configuration. Existing connection pools do not switch databases while the process is running.

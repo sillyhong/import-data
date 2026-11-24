@@ -141,13 +141,25 @@ function getDataSourceOption(source, key, fallback, environment = process.env.TA
 
 function loadServerEnvironment(environment = process.env.TASK_ENV) {
   // TASK_ENV is selected by the startup command, never by a data-source file.
-  // Existing process variables, including an explicit empty token, take precedence.
-  if (environment !== 'production' || hasOwn(process.env, 'TASK_CONTROL_TOKEN')) return;
+  // TASK_CONTROL_TOKEN is retained only for optional Robot customer-detail reads.
+  // A usable process token wins; an empty exported variable must not mask the selected file.
+  if (environment !== 'production') return;
+  if (typeof process.env.TASK_CONTROL_TOKEN === 'string' && process.env.TASK_CONTROL_TOKEN.trim()) return;
+  delete process.env.TASK_CONTROL_TOKEN;
   const { filePath } = sourceDetails('importgenius', environment);
   const selected = readSelectedFile(filePath);
-  if (hasOwn(selected, 'TASK_CONTROL_TOKEN')) {
+  if (hasOwn(selected, 'TASK_CONTROL_TOKEN') && typeof selected.TASK_CONTROL_TOKEN === 'string' && selected.TASK_CONTROL_TOKEN.trim()) {
     process.env.TASK_CONTROL_TOKEN = selected.TASK_CONTROL_TOKEN;
   }
 }
 
-module.exports = { loadDataSourceConfig, getDatabaseSettings, getTaskEnvironment, getDataSourceOption, loadServerEnvironment };
+function getRobotReadTokenRequired(environment = process.env.TASK_ENV) {
+  if (environment !== 'production') return false;
+  const value = String(getDataSourceOption('importgenius', 'IMPORTGENIUS_ROBOT_READ_REQUIRE_TOKEN', 'true', environment)).trim().toLowerCase();
+  if (!['true', 'false'].includes(value)) {
+    throw new Error('IMPORTGENIUS_ROBOT_READ_REQUIRE_TOKEN must be true or false in the selected ImportGenius configuration.');
+  }
+  return value === 'true';
+}
+
+module.exports = { loadDataSourceConfig, getDatabaseSettings, getTaskEnvironment, getDataSourceOption, loadServerEnvironment, getRobotReadTokenRequired };

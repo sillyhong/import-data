@@ -1,4 +1,5 @@
 const { getPool, hasFullTextIndex } = require('../../importgenius/database/db');
+const hsStore = require('../../importgenius/hs/store');
 
 const COUNTRIES = new Set(['usa', 'india', 'vietnam', 'argentina', 'chile', 'colombia', 'costarica', 'ecuador', 'panama', 'peru', 'paraguay', 'uruguay', 'venezuela']);
 const DEFAULT_PAGE_SIZE = 10;
@@ -49,22 +50,28 @@ function buildFullTextQuery(value) {
   return tokens.slice(0, 8).map(token => `+${token}*`).join(' ');
 }
 
+function validCompanyId(value) {
+  const id = String(value ?? '');
+  return /^[1-9]\d{0,19}$/.test(id) && BigInt(id) <= 18446744073709551615n &&
+    (typeof value !== 'number' || Number.isSafeInteger(value));
+}
+
 function decodeCursor(value) {
   if (!value) return null;
   try {
     const cursor = JSON.parse(Buffer.from(String(value), 'base64url').toString('utf8'));
-    if (!cursor || !Number.isSafeInteger(Number(cursor.id)) || Number(cursor.id) < 1 ||
+    if (!cursor || !validCompanyId(cursor.id) ||
         !(cursor.date === null || /^\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2}:\d{2})?$/.test(cursor.date))) {
       throw new Error('invalid cursor');
     }
-    return { id: Number(cursor.id), date: cursor.date };
+    return { id: String(cursor.id), date: cursor.date };
   } catch (_) {
     throw Object.assign(new Error('分页游标无效，请重新查询。'), { status: 400 });
   }
 }
 
 function encodeCursor(row) {
-  return Buffer.from(JSON.stringify({ id: Number(row.id), date: row.mostRecentDate || null })).toString('base64url');
+  return Buffer.from(JSON.stringify({ id: String(row.id), date: row.mostRecentDate || null })).toString('base64url');
 }
 
 async function getImportgenius(ctx) {
@@ -76,6 +83,12 @@ async function getImportgenius(ctx) {
     if (country && !COUNTRIES.has(country)) throw Object.assign(new Error('国家参数无效。'), { status: 400 });
     const keyword = String(ctx.query.keyword || '').trim();
     if (keyword.length > 120) throw Object.assign(new Error('关键词不能超过 120 个字符。'), { status: 400 });
+    const hs6 = String(ctx.query.hs6 || '').trim();
+    const hsStatus = String(ctx.query.hsStatus || '').trim();
+    if (hs6 && !/^\d{6}$/.test(hs6)) throw Object.assign(new Error('HS 编码须为六位数字，保留前导零。'), { status: 400 });
+    if (hsStatus && !['classified', 'partial', 'unknown', 'no_data', 'pending', 'failed', 'stale', 'unanalysed'].includes(hsStatus)) {
+      throw Object.assign(new Error('HS 分析状态无效。'), { status: 400 });
+    }
     const cursor = decodeCursor(ctx.query.cursor);
     const mostRecentFrom = queryDate(ctx.query.mostRecentFrom, '最新进口日期开始日期');
     const mostRecentTo = queryDate(ctx.query.mostRecentTo, '最新进口日期结束日期');
@@ -93,6 +106,20 @@ async function getImportgenius(ctx) {
     }
     const conditions = [];
     const params = [];
+    if (hs6 || hsStatus) {
+      const [[hsTable]] = await pool.execute("SELECT COUNT(*) AS tableCount FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN ('ig_hs_company_profiles', 'ig_hs_company_codes')");
+      if (Number(hsTable.tableCount) !== 2) throw Object.assign(new Error('请先在任务中心执行“同步 ImportGenius 商品税则库”，再使用 HS 筛选。'), { status: 409 });
+      if (hs6) {
+        conditions.push('EXISTS (SELECT 1 FROM ig_hs_company_codes hc WHERE hc.company_id = i.id AND hc.hs6 = ?)');
+        params.push(hs6);
+      }
+      if (hsStatus === 'unanalysed') {
+        conditions.push('NOT EXISTS (SELECT 1 FROM ig_hs_company_profiles hp WHERE hp.company_id = i.id)');
+      } else if (hsStatus) {
+        conditions.push('EXISTS (SELECT 1 FROM ig_hs_company_profiles hp WHERE hp.company_id = i.id AND hp.status = ?)');
+        params.push(hsStatus);
+      }
+    }
     let useFullTextSearch = false;
     if (country) {
       conditions.push('i.country = ?');
@@ -147,7 +174,7 @@ async function getImportgenius(ctx) {
     const offset = (page - 1) * pageSize;
     const paginationSql = cursor ? `LIMIT ${pageSize + 1}` : `LIMIT ${pageSize + 1} OFFSET ${offset}`;
     const [rows] = await pool.execute(
-      `SELECT i.id, i.mostRecentDate, ${creationTimeAvailable ? 'i.createdAt' : 'NULL AS createdAt'}, i.company, i.contactInfo, i.totalShipments, i.url, i.country, i.isTarget, i.raw
+      `SELECT CAST(i.id AS CHAR) AS id, i.mostRecentDate, ${creationTimeAvailable ? 'i.createdAt' : 'NULL AS createdAt'}, i.company, i.contactInfo, i.totalShipments, i.url, i.country, i.isTarget, i.raw
        FROM importgenius i ${searchJoin} ${where}
        ORDER BY i.mostRecentDate DESC, i.id DESC
        ${paginationSql}`,
@@ -155,6 +182,8 @@ async function getImportgenius(ctx) {
     );
     const hasMore = rows.length > pageSize;
     const data = hasMore ? rows.slice(0, pageSize) : rows;
+    const hsProfiles = await hsStore.companySummaries(data.map(row => String(row.id)));
+    for (const row of data) row.hsProfile = hsProfiles.get(String(row.id)) || null;
     ctx.body = {
       data,
       hasMore,
@@ -179,13 +208,13 @@ async function getImportgenius(ctx) {
 
 async function updateImportGenius(ctx) {
   const { id, isTarget } = ctx.request.body || {};
-  if (!Number.isSafeInteger(Number(id)) || Number(id) < 1 || ![0, 1, 2].includes(Number(isTarget))) {
+  if (!validCompanyId(id) || ![0, 1, 2].includes(Number(isTarget))) {
     ctx.status = 400;
     ctx.body = { message: '记录 ID 或目标客户状态无效。' };
     return;
   }
   try {
-    const [result] = await getPool().execute('UPDATE importgenius SET isTarget = ? WHERE id = ?', [Number(isTarget), Number(id)]);
+    const [result] = await getPool().execute('UPDATE importgenius SET isTarget = ? WHERE id = ?', [Number(isTarget), String(id)]);
     if (!result.affectedRows) {
       ctx.status = 404;
       ctx.body = { message: '记录不存在。' };

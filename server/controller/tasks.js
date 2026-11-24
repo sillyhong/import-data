@@ -1,7 +1,8 @@
-const crypto = require('crypto');
 const runner = require('../task-runner');
 const { getRobotTask, validateRobotParams } = require('../robot/catalog');
 const { validateBatchId, openBatch, listBatches } = require('../../importgenius/storage/batches');
+const { normalizeImportInfoParams } = require('../../importyeti/enrichment/profileUrl');
+const { normalizePilotParams } = require('../enrichment/bridge');
 
 const COUNTRIES = [
   'usa', 'india', 'vietnam', 'argentina', 'chile', 'colombia', 'costarica',
@@ -22,18 +23,6 @@ function validateWrite(ctx) {
   validateOrigin(ctx);
   const environment = runner.getEnvironment();
   if (environment === 'unknown') throw Object.assign(new Error('后端 TASK_ENV 未配置，任务执行已禁用。'), { status: 503 });
-  if (environment === 'production') {
-    const configured = process.env.TASK_CONTROL_TOKEN || '';
-    const provided = ctx.get('x-task-control-token') || '';
-    const configuredBuffer = Buffer.from(configured);
-    const providedBuffer = Buffer.from(provided);
-    if (!configured || configuredBuffer.length !== providedBuffer.length || !crypto.timingSafeEqual(configuredBuffer, providedBuffer)) {
-      throw Object.assign(new Error('生产任务控制令牌无效或未配置。'), { status: 403 });
-    }
-    if (ctx.get('x-task-confirmed') !== 'true') {
-      throw Object.assign(new Error('生产环境操作需要二次确认。'), { status: 403 });
-    }
-  }
 }
 
 function parsePages(value) {
@@ -61,6 +50,9 @@ function integer(value, label, min, max, fallback) {
 
 function normalizeParams(taskId, value = {}) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw Object.assign(new Error('任务参数格式错误。'), { status: 400 });
+  if (taskId === 'lead.enrich-pilot') return normalizePilotParams(value);
+  if (['importgenius.hs-sync', 'importgenius.hs-status'].includes(taskId)) return {};
+  if (taskId === 'importgenius.hs-classify') return { limit: integer(value.limit, '公司处理上限', 1, 10000, 200) };
   if (getRobotTask(taskId)) return validateRobotParams(taskId, value);
   if (['importgenius.fetch-importers', 'importgenius.fetch-shipments', 'importgenius.import-batch', 'importgenius.full-sync'].includes(taskId)) {
     const params = { country: validateCountry(value.country), pages: parsePages(value.pages) };
@@ -80,9 +72,7 @@ function normalizeParams(taskId, value = {}) {
     };
   }
   if (taskId === 'importyeti.enrich') {
-    const profileUrl = String(value.profileUrl || '').trim();
-    if (profileUrl.length > 512) throw Object.assign(new Error('profileUrl 过长。'), { status: 400 });
-    return { profileUrl };
+    return normalizeImportInfoParams(value);
   }
   if (taskId === 'importyeti.export') {
     const filename = String(value.filename || '').trim();
@@ -108,13 +98,14 @@ async function getImportGeniusBatches(ctx) {
 }
 
 async function runTask(ctx) {
-  if (['importyeti.status', 'database.inspect', 'robot.inspect'].includes(ctx.params.taskId)) {
+  if (['importyeti.status', 'database.inspect', 'robot.inspect', 'importgenius.hs-status'].includes(ctx.params.taskId)) {
     validateOrigin(ctx);
     if (!runner.isWriteEnvironmentConfigured()) throw Object.assign(new Error('后端 TASK_ENV 未配置，任务执行已禁用。'), { status: 503 });
   } else {
     validateWrite(ctx);
   }
-  const body = getRobotTask(ctx.params.taskId) ? ctx.request.body : ctx.request.body || {};
+  const strictBody = getRobotTask(ctx.params.taskId) || ctx.params.taskId === 'lead.enrich-pilot';
+  const body = strictBody ? ctx.request.body : ctx.request.body || {};
   const params = normalizeParams(ctx.params.taskId, body);
   if (ctx.params.taskId.startsWith('importgenius.') && params.batchId) {
     await openBatch(params.country, params.batchId, { pages: params.pages, environment: runner.getEnvironment() });

@@ -119,6 +119,26 @@
   font-size: 12px;
 }
 
+.task-field-optional {
+  margin-left: 6px;
+  color: #8190a4;
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.task-field-hint,
+.task-field-error {
+  margin-top: 5px;
+  color: #8190a4;
+  font-size: 11px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.task-field-error {
+  color: #bd4545;
+}
+
 .task-help-trigger {
   display: inline-flex;
   align-items: center;

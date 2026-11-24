@@ -4,6 +4,7 @@ import { FileSearchOutlined, FileTextOutlined, ReloadOutlined, SearchOutlined, S
 import { Link } from 'react-router-dom';
 import PageHeading from './PageHeading';
 import RobotInsights from './RobotInsights';
+import RobotProgress from './RobotProgress';
 import { getTaskCatalog, getTaskRun, runTask, stopTask } from './API/tasks';
 import './RobotTasks.css';
 
@@ -47,7 +48,6 @@ function RobotTasks() {
   const [tab, setTab] = useState('execute');
   const [pendingAction, setPendingAction] = useState(null);
   const [confirmed, setConfirmed] = useState(false);
-  const [token, setToken] = useState('');
   const [busyAction, setBusyAction] = useState('');
   const [inspectedRun, setInspectedRun] = useState(null);
   const [runError, setRunError] = useState('');
@@ -155,7 +155,6 @@ function RobotTasks() {
     if (!integration.available) return integration.error || '客户开发集成尚未就绪。';
     if (task.supported === false || task.available === false) return task.disabledReason || '此任务尚未适配执行。';
     if (running) return '已有任务运行中，请等待结束或终止后再执行。';
-    if (production && !task.readOnly && !catalog.productionControlConfigured) return '生产控制令牌尚未配置。';
     return '';
   };
 
@@ -166,7 +165,7 @@ function RobotTasks() {
     setRunError('');
   };
 
-  const executeAction = async (action, control = {}) => {
+  const executeAction = async action => {
     if (actionRef.current) return;
     const key = `${action.type}/${action.task.id}/${action.runId || ''}`;
     actionRef.current = key;
@@ -174,14 +173,13 @@ function RobotTasks() {
     setActionError('');
     try {
       const run = action.type === 'stop'
-        ? await stopTask(action.task.id, action.runId, control)
-        : await runTask(action.task.id, action.task.readOnly ? {} : { acknowledged: true }, control);
+        ? await stopTask(action.task.id, action.runId)
+        : await runTask(action.task.id, action.task.readOnly ? {} : { acknowledged: true });
       if (!mountedRef.current) return;
       runRequestRef.current += 1;
       inspectionRef.current = `${action.task.id}/${run.runId}`;
       syncRun({ ...run, taskId: action.task.id });
       setPendingAction(null);
-      setToken('');
       setConfirmed(false);
       if (['failed', 'start_failed'].includes(run.status)) setActionError(run.error || '任务未能启动，请查看运行日志。');
       await loadCatalog();
@@ -203,15 +201,13 @@ function RobotTasks() {
     if ((type === 'run' && !task.readOnly) || (type === 'stop' && production)) {
       setPendingAction(action);
       setConfirmed(false);
-      setToken('');
     } else executeAction(action);
   };
 
-  const modalNeedsToken = production && (pendingAction?.type === 'stop' || !pendingAction?.task.readOnly);
   const pendingReason = pendingAction && (pendingAction.environment !== environment
     ? '后端环境已改变，请关闭后重新确认。'
     : pendingAction.type === 'run' ? startReason(pendingAction.task)
-      : (!['local', 'production'].includes(environment) || (production && !catalog?.productionControlConfigured))
+      : (!['local', 'production'].includes(environment))
         ? '当前环境无法终止任务。' : catalog?.activeRunId !== pendingAction.runId
           ? '该运行已结束或不再是当前运行，请关闭后刷新状态。' : '');
 
@@ -234,22 +230,22 @@ function RobotTasks() {
           <div><Text type="secondary">客户开发集成</Text><strong><span className={`robot-availability-dot ${integration?.available ? 'is-ready' : ''}`} />{catalog ? !integration ? 'API 未提供' : integration.available ? '已就绪' : '未就绪' : '读取中'}</strong></div>
           <div><Text type="secondary">任务目录</Text><strong>{catalog ? integration ? `${tasks.filter(task => task.supported !== false && task.available !== false).length} / ${tasks.length} 项可用` : 'API 未提供' : '—'}</strong></div>
           <div><Text type="secondary">全局运行状态</Text><strong>{catalog ? running ? '1 项运行中' : '当前空闲' : '—'}</strong></div>
-          <div><Text type="secondary">生产控制</Text><strong>{catalog ? production ? catalog.productionControlConfigured ? '令牌已配置' : '只读 · 未配置令牌' : environment === 'local' ? '本地操作确认' : '尚未配置' : '—'}</strong></div>
+          <div><Text type="secondary">生产任务</Text><strong>{catalog ? production ? '可执行 · 操作前确认' : environment === 'local' ? '本地操作确认' : '尚未配置' : '—'}</strong></div>
         </div>
         <div className="robot-root"><Text type="secondary">脚本目录</Text><code>{integration?.root || '尚未识别'}</code></div>
         {catalog && !integration && <Alert className="robot-inline-alert" type="warning" showIcon message="当前 API 未提供客户开发集成" description="请更新并重启后端服务，再刷新页面读取新任务目录。当前空目录不代表业务名单或任务数量为零。" />}
-        {catalog && integration && !integration.available && <Alert className="robot-inline-alert" type="warning" showIcon message={integration.error || '后端未配置客户开发集成，请配置 MY_ROBOT_ROOT 并检查脚本入口。'} />}
+        {catalog && integration && !integration.available && <Alert className="robot-inline-alert" type="warning" showIcon message={integration.error || '项目内客户开发脚本缺失，请完整部署 import-data 并安装依赖。'} />}
         {catalog && !['local', 'production'].includes(environment) && <Alert className="robot-inline-alert" type="warning" showIcon message="后端未配置执行环境，任务操作已停用。" />}
         {running && <Alert className="robot-inline-alert" type="info" showIcon message="全局任务正在运行，新的任务将在运行结束后开放。" />}
       </Card>
 
-      <Tabs className="robot-tabs" activeKey={tab} onChange={setTab} items={[{ label: '任务执行', key: 'execute' }, { label: '优化分析', key: 'insights' }]} />
-      <div className="robot-toolbar">
+      <Tabs className="robot-tabs" activeKey={tab} onChange={setTab} items={[{ label: '任务执行', key: 'execute' }, { label: '优化分析', key: 'insights' }, { label: '进度与名单', key: 'progress' }]} />
+      {tab !== 'progress' && <div className="robot-toolbar">
         <div className="robot-platforms" aria-label="平台筛选">{PLATFORMS.map(([value, label]) => <Button key={value} type={platform === value ? 'primary' : 'default'} aria-pressed={platform === value} onClick={() => setPlatform(value)}>{label}</Button>)}</div>
         <Input aria-label="搜索客户开发任务" allowClear prefix={<SearchOutlined aria-hidden="true" />} placeholder={tab === 'execute' ? '搜索任务、动作或名单' : '搜索问题与优化建议'} value={keyword} onChange={event => setKeyword(event.target.value)} />
-      </div>
+      </div>}
 
-      {tab === 'insights' ? <RobotInsights platform={platform} keyword={keyword} /> : <>
+      {tab === 'progress' ? <RobotProgress environment={environment} robotReadTokenConfigured={catalog?.robotReadTokenConfigured} readTokenRequired={catalog?.robot?.readTokenRequired !== false} onRunStarted={run => { runRequestRef.current += 1; inspectionRef.current = `${run.taskId}/${run.runId}`; syncRun(run); loadCatalog(); }} /> : tab === 'insights' ? <RobotInsights platform={platform} keyword={keyword} /> : <>
         <div className="robot-section-intro"><span>任务目录 <Text type="secondary">{filteredTasks.length} 项</Text></span><Text type="secondary">手动执行 · 启动前请展开核对处理范围</Text></div>
         {loading && !catalog ? <div className="robot-loading"><Spin tip="正在读取任务目录…" /></div>
           : !filteredTasks.length ? <Card className="robot-empty" bordered={false}><Empty description={tasks.length ? '没有匹配的任务，请调整平台或关键词。' : loadError ? '任务目录尚未读取成功。' : '当前后端未提供客户开发任务。'} /></Card>
@@ -259,7 +255,7 @@ function RobotTasks() {
               const stopPending = run?.status === 'stopping' || busyAction === `stop/${task.id}/${run?.runId}`;
               const canStop = run?.status === 'running' && run?.runId === catalog?.activeRunId;
               return <Col xs={24} xl={12} key={task.id}><Card className="robot-task-card" bordered={false}>
-                <div className="robot-card-top"><Space wrap><Tag>{PLATFORM_LABELS[task.platform] || task.platform || '其他'}</Tag><Tag color={task.readOnly ? 'cyan' : 'gold'}>{task.readOnly ? '只读诊断' : task.platform === 'tools' ? '会修改数据' : '含外部动作'}</Tag></Space><StatusTag run={run} /></div>
+                <div className="robot-card-top"><Space wrap><Tag>{PLATFORM_LABELS[task.platform] || task.platform || '其他'}</Tag><Tag color={task.readOnly ? 'cyan' : 'gold'}>{task.actionLabel || (task.readOnly ? '只读诊断' : task.platform === 'tools' ? '会修改数据' : '含外部动作')}</Tag></Space><StatusTag run={run} /></div>
                 <h3>{task.name}</h3><p className="robot-task-description">{task.description}</p>
                 <div className="robot-task-batch"><Text type="secondary">处理范围</Text><span>{task.batchLimit == null ? '以任务流程说明为准' : `单次最多 ${task.batchLimit} 项`}</span></div>
                 <details className="robot-task-instructions"><summary>查看完整说明</summary>
@@ -276,7 +272,7 @@ function RobotTasks() {
                 {reason && <p className="robot-disabled-reason">{reason}</p>}
                 <div className="robot-card-actions">
                   <Button type="primary" icon={<ThunderboltOutlined aria-hidden="true" />} disabled={Boolean(reason) || Boolean(busyAction)} loading={busyAction === `run/${task.id}/`} onClick={() => requestAction('run', task)}>{task.readOnly ? '执行诊断' : '执行任务'}</Button>
-                  <Button danger icon={<StopOutlined aria-hidden="true" />} loading={stopPending} disabled={!canStop || stopPending || Boolean(busyAction) || !['local', 'production'].includes(environment) || (production && !catalog?.productionControlConfigured)} onClick={() => requestAction('stop', task, run.runId)}>{stopPending ? '终止中' : '终止任务'}</Button>
+                  <Button danger icon={<StopOutlined aria-hidden="true" />} loading={stopPending} disabled={!canStop || stopPending || Boolean(busyAction) || !['local', 'production'].includes(environment)} onClick={() => requestAction('stop', task, run.runId)}>{stopPending ? '终止中' : '终止任务'}</Button>
                   {run?.runId && <Button onClick={() => selectRun(task.id, run)}>查看运行日志</Button>}
                   {run?.logId && <Link to={`/app/task-logs?logId=${encodeURIComponent(run.logId)}`}>历史详情</Link>}
                 </div>
@@ -296,10 +292,9 @@ function RobotTasks() {
         </Card>
       </>}
 
-      <Modal title={pendingAction?.type === 'stop' ? '终止当前任务' : '确认执行客户开发任务'} open={Boolean(pendingAction)} okText={pendingAction?.type === 'stop' ? '确认终止' : '确认执行'} cancelText="取消" confirmLoading={Boolean(busyAction)} closable={!busyAction} maskClosable={!busyAction} keyboard={!busyAction} cancelButtonProps={{ disabled: Boolean(busyAction) }} onCancel={() => { if (!busyAction) { setPendingAction(null); setToken(''); setConfirmed(false); } }} onOk={() => { if (confirmed && !pendingReason && (!modalNeedsToken || token.trim())) executeAction(pendingAction, modalNeedsToken ? { token: token.trim(), confirmed: true } : {}); }} okButtonProps={{ danger: pendingAction?.type === 'stop', disabled: !confirmed || Boolean(pendingReason) || (modalNeedsToken && !token.trim()) }} destroyOnClose>
+      <Modal title={pendingAction?.type === 'stop' ? '终止当前任务' : '确认执行客户开发任务'} open={Boolean(pendingAction)} okText={pendingAction?.type === 'stop' ? '确认终止' : '确认执行'} cancelText="取消" confirmLoading={Boolean(busyAction)} closable={!busyAction} maskClosable={!busyAction} keyboard={!busyAction} cancelButtonProps={{ disabled: Boolean(busyAction) }} onCancel={() => { if (!busyAction) { setPendingAction(null); setConfirmed(false); } }} onOk={() => { if (confirmed && !pendingReason) executeAction(pendingAction); }} okButtonProps={{ danger: pendingAction?.type === 'stop', disabled: !confirmed || Boolean(pendingReason) }} destroyOnClose>
         <Tag color={production ? 'volcano' : 'blue'}>{environmentLabel}</Tag><h3 className="robot-modal-title">{pendingAction?.task.name}</h3>
         {pendingAction?.type === 'stop' ? <Alert type="warning" showIcon message="终止仅停止当前运行，已发生的关注、私信、邮件预约和名单修改无法撤销。" description="输出不明确时，请先到平台核对，再决定是否重试。" /> : <><p>{pendingAction?.task.description}</p><InstructionList title="本次会产生以下动作" items={pendingAction?.task.effects} /><InstructionList title="执行前需要满足" items={pendingAction?.task.prerequisites} /><Alert type="warning" showIcon message="此操作会实际生效。流程结束不代表客户回复或邮件送达；结果不明确时请先核对，避免重复触达。" /></>}
-        {modalNeedsToken && <div className="robot-token"><label htmlFor="robot-control-token">生产控制令牌</label><Input.Password id="robot-control-token" value={token} onChange={event => setToken(event.target.value)} autoComplete="new-password" /></div>}
         {pendingReason && <Alert className="robot-inline-alert" type="warning" showIcon message={pendingReason} />}
         {actionError && <Alert className="robot-inline-alert" type="error" showIcon message={actionError} />}
         <Checkbox className="robot-confirm" checked={confirmed} onChange={event => setConfirmed(event.target.checked)}>{pendingAction?.type === 'stop' ? '我已了解终止的影响，确认终止此运行' : '我已核对名单、账号与上述动作，确认执行'}</Checkbox>

@@ -7,10 +7,12 @@ const serve = require('koa-static');
 const bodyParser = require('koa-bodyparser');
 const getImportgenius = require('./controller/importgenius').getImportgenius;
 const updateImportGenius = require('./controller/importgenius').updateImportGenius;
+const importGeniusHs = require('./controller/importgenius-hs');
 const importYetiController = require('./controller/importyeti');
 const tradesnsController = require('./controller/tradesns');
 const taskController = require('./controller/tasks');
 const taskLogController = require('./controller/task-logs');
+const robotController = require('./controller/robot');
 const app = new Koa(); // 创建koa应用
 const router = new Router(); // 创建路由，支持传递参数
 
@@ -44,6 +46,8 @@ app.use(async (ctx, next) => {
 // importgenius
 router.get('/getImportgenius', getImportgenius)
 router.post('/updateImportgenius', updateImportGenius)
+router.get('/importgenius/hs/status', importGeniusHs.status)
+router.get('/importgenius/hs/companies/:id', importGeniusHs.companyDetail)
 router.get('/getTradesns', tradesnsController.getTradesns)
 router.get('/getImportyeti/summary', importYetiController.getImportYetiSummary)
 router.get('/getImportyeti/shipments', importYetiController.getImportYetiShipments)
@@ -54,6 +58,15 @@ router.post('/tasks/:taskId/run', taskController.runTask)
 router.get('/tasks/:taskId/runs/:runId', taskController.getTaskRun)
 router.post('/tasks/:taskId/runs/:runId/stop', taskController.stopTask)
 router.post('/tasks/scheduler', taskController.updateScheduler)
+router.get('/robot/summary', robotController.summary)
+router.get('/robot/contacts', robotController.contacts)
+router.get('/robot/contacts/:id', robotController.contact)
+router.get('/robot/runs', robotController.runs)
+router.get('/robot/runs/:id', robotController.run)
+router.post('/robot/initialize', robotController.initialize)
+router.post('/robot/preview', robotController.preview)
+router.post('/robot/execute', robotController.execute)
+router.post('/robot/reconcile', robotController.reconcile)
 router.get('/task-logs', taskLogController.listLogs)
 router.get('/task-logs/:id/output', taskLogController.getOutput)
 router.get('/task-logs/:id', taskLogController.getLog)

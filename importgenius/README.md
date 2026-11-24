@@ -8,8 +8,9 @@
 - `data/importer/<国家>/<上海日期>/<时间-批次标识>/`：每次采集独立保存的 JSON 页面与 `manifest.json` 进度清单；旧的 `<国家>/<页码>.json` 作为 `legacy` 历史数据兼容读取。
 - `storage/batches.js`：批次创建、查询、路径校验、环境隔离和阶段进度管理。
 - `database/db.js`：MySQL 连接、索引检查、搜索侧表回填和全文索引管理。
-- `database/init.sql`：唯一的数据库初始化与升级 SQL 入口。
+- `database/init.sql`：ImportGenius 主表初始化与升级 SQL 入口。
 - `database/ingest/`：批量导入和命令行入库逻辑。
+- `hs/`：公司多商品 HS 画像、官方税则同步、MySQL 侧表与可续跑归类；命令和覆盖说明见 [HS 说明](hs/README.md)。
 - `database/queries/`：可复用查询语句。
 - `docs/legacy/`：历史爬虫分析文档，不代表当前运行逻辑。
 - 项目根目录 `logs/tasks/`：手动任务与定时任务的持久化执行日志；旧 `logs/scheduler/` 历史仍可查询和清理。
@@ -27,7 +28,7 @@
 
 当前环境的外部标准变量优先于所选文件；所选文件内标准键优先于兼容的旧 `IMPORTGENIUS_DB_*` / `IMPORTGENIUS_LOCAL_DB_*` 键。生产不读取本地文件，也不从进程环境的 `*_LOCAL_DB_*` 回退。生产文件缺失时，完整的外部 `IMPORTGENIUS_PRODUCTION_DB_*` 配置仍可使用。读取配置不会批量修改 `process.env`；未知环境或缺少必要连接项会报错。详见项目根目录 [config/README.md](../config/README.md)。
 
-本地 API 使用 `npm run server:dev`，生产使用 `npm run server`（脚本设置 `TASK_ENV=production`、`NODE_ENV=production`）。生产启动时会自动读取 `config/.prod.importgenius` 中的 `TASK_CONTROL_TOKEN`；填写足够长的随机令牌，页面生产操作确认时输入同值。本地不要求令牌。修改令牌后需重启 API；外部显式环境变量优先，包括显式空值。若此前终端 `export` 过令牌，可 `unset TASK_CONTROL_TOKEN` 后重启，让文件配置生效。
+本地 API 使用 `npm run server:dev`，生产使用 `npm run server`（脚本设置 `TASK_ENV=production`、`NODE_ENV=production`）。生产任务启动、终止和定时器控制保留页面确认，不要求 `TASK_CONTROL_TOKEN`。
 
 启动读取只允许令牌这一个键，不从 `.prod.importyeti` 读取令牌，也不会将数据库键、`TASK_ENV` 或 `NODE_ENV` 从文件加载到全局环境。`npm run start:all:dev` 和 `npm run start:all:prod` 可分别启动 React 开发服务器及对应环境 API，用于本机联调。生产 API 单实例运行，并自动启用周日 00:00（Asia/Shanghai）定时采集。
 

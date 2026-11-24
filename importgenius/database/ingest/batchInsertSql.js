@@ -1,6 +1,7 @@
 const fs = require('fs/promises');
 const path = require('path');
 const database = require('../db');
+const { enqueueDirty } = require('../../hs/store');
 const { openBatch, pagePath, setPageStage } = require('../../storage/batches');
 
 const SELECT_CHUNK_SIZE = 300;
@@ -18,22 +19,73 @@ function parseExistingRaw(value) {
 
 function shipmentKey(shipment) {
   const bill = String(shipment?.BillOfLading || '').trim();
-  if (bill) return `bol:${bill}`;
-  return `raw:${JSON.stringify(shipment || {})}`;
+  const entryId = String(shipment?.EntryId ?? shipment?.EntryID ?? shipment?.entryId ?? shipment?.entry_id ?? '').trim();
+  // Some country adapters use an arrival date as the bill. Keep separate entries distinct.
+  const dateLikeBill = /^\d{4}-\d{2}-\d{2}(?:[T ].*)?$/.test(bill) || (bill && bill === String(shipment?.ArrivalDate ?? shipment?.arrivalDate ?? shipment?.arrival_date ?? '').trim());
+  if (dateLikeBill && entryId) return `date-entry:${bill}:${entryId}`;
+  if (bill && !dateLikeBill && !/^(?:n\/?a|null|none|unknown|-|0)$/i.test(bill)) return `bol:${bill.toUpperCase()}`;
+  if (entryId) return `entry:${entryId}`;
+  return `raw:${stableJson(shipment || {})}`;
+}
+
+function stableJson(value) {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
+  if (value && typeof value === 'object') return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${stableJson(value[key])}`).join(',')}}`;
+  return JSON.stringify(value);
+}
+
+function mergePresent(existing, incoming) {
+  const result = { ...existing };
+  for (const [key, value] of Object.entries(incoming || {})) {
+    if (value === undefined || value === null || value === '' || (Array.isArray(value) && !value.length)) continue;
+    result[key] = value && typeof value === 'object' && !Array.isArray(value)
+      ? mergePresent(existing?.[key], value) : value;
+  }
+  return result;
 }
 
 function mergeShipmentRaw(item, existingRaw) {
   const existingShipments = Array.isArray(existingRaw.shipments) ? existingRaw.shipments : [];
-  const existingKeys = new Set(existingShipments.map(shipmentKey));
+  const indices = new Map(existingShipments.map((shipment, index) => [shipmentKey(shipment), index]));
+  const mergedShipments = [...existingShipments];
   const newShipments = [];
+  let revised = false;
   for (const shipment of Array.isArray(item.shipments) ? item.shipments : []) {
     const key = shipmentKey(shipment);
-    if (existingKeys.has(key)) continue;
-    existingKeys.add(key);
-    newShipments.push(shipment);
+    if (indices.has(key)) {
+      const index = indices.get(key);
+      const merged = mergePresent(mergedShipments[index], shipment);
+      if (stableJson(merged) !== stableJson(mergedShipments[index])) {
+        mergedShipments[index] = merged;
+        revised = true;
+      }
+    } else {
+      indices.set(key, mergedShipments.length);
+      mergedShipments.push(shipment);
+      newShipments.push(key);
+    }
   }
-  if (!newShipments.length) return null;
-  return JSON.stringify({ ...item, shipments: [...newShipments, ...existingShipments] });
+  const newKeys = new Set(newShipments);
+  const merged = mergePresent(existingRaw, item);
+  if (existingRaw.totalShipments != null || item.totalShipments != null) merged.totalShipments = Math.max(Number(existingRaw.totalShipments || 0), Number(item.totalShipments || 0));
+  if (existingRaw.mostRecentDate && (!item.mostRecentDate || String(existingRaw.mostRecentDate) > String(item.mostRecentDate))) merged.mostRecentDate = existingRaw.mostRecentDate;
+  const result = { ...merged, shipments: [
+    ...mergedShipments.filter(shipment => newKeys.has(shipmentKey(shipment))),
+    ...mergedShipments.filter(shipment => !newKeys.has(shipmentKey(shipment))),
+  ] };
+  if (!newShipments.length && !revised && stableJson(result) === stableJson(existingRaw)) return null;
+  return JSON.stringify(result);
+}
+
+async function markHsDirty(connection, rows) {
+  const urls = rows.map(row => row.url);
+  const ids = [];
+  for (let start = 0; start < urls.length; start += SELECT_CHUNK_SIZE) {
+    const chunk = urls.slice(start, start + SELECT_CHUNK_SIZE);
+    const [matches] = await connection.query(`SELECT CAST(id AS CHAR) AS id FROM importgenius WHERE url IN (${chunk.map(() => '?').join(',')})`, chunk);
+    ids.push(...matches.map(row => String(row.id)));
+  }
+  if (ids.length) await enqueueDirty(connection, ids);
 }
 
 async function loadExistingRecords(connection, urls) {
@@ -41,7 +93,7 @@ async function loadExistingRecords(connection, urls) {
   for (let start = 0; start < urls.length; start += SELECT_CHUNK_SIZE) {
     const chunk = urls.slice(start, start + SELECT_CHUNK_SIZE);
     const [rows] = await connection.query(
-      `SELECT url, raw FROM importgenius WHERE url IN (${chunk.map(() => '?').join(',')})`,
+      `SELECT url, raw, totalShipments, mostRecentDate FROM importgenius WHERE url IN (${chunk.map(() => '?').join(',')})`,
       chunk
     );
     for (const row of rows) records.set(row.url, row);
@@ -85,7 +137,7 @@ async function syncSearchSidecar(connection, rows) {
   for (let start = 0; start < urls.length; start += SELECT_CHUNK_SIZE) {
     const chunk = urls.slice(start, start + SELECT_CHUNK_SIZE);
     const [matches] = await connection.query(
-      `SELECT id, url FROM importgenius WHERE url IN (${chunk.map(() => '?').join(',')})`,
+      `SELECT CAST(id AS CHAR) AS id, url FROM importgenius WHERE url IN (${chunk.map(() => '?').join(',')})`,
       chunk
     );
     for (const match of matches) idsByUrl.set(match.url, String(match.id));
@@ -151,10 +203,16 @@ async function insertData(country, data, connection, sourceFile, searchTableAvai
       inserts.push(row);
       continue;
     }
-    if (!item.shipments.length) continue;
     const mergedRaw = mergeShipmentRaw(item, parseExistingRaw(old.raw));
     if (!mergedRaw) continue;
-    updates.push({ ...row, raw: mergedRaw });
+    // Importing an older snapshot must not move the company's latest date or total backwards.
+    const totalShipments = Math.max(Number(old.totalShipments || 0), Number(row.totalShipments || 0));
+    const oldDate = old.mostRecentDate instanceof Date ? old.mostRecentDate.toISOString().slice(0, 19).replace('T', ' ') : old.mostRecentDate;
+    const mostRecentDate = oldDate && (!row.mostRecentDate || String(oldDate) > String(row.mostRecentDate)) ? oldDate : row.mostRecentDate;
+    const merged = JSON.parse(mergedRaw);
+    merged.totalShipments = totalShipments;
+    merged.mostRecentDate = mostRecentDate;
+    updates.push({ ...row, totalShipments, mostRecentDate, raw: JSON.stringify(merged) });
   }
 
   if (missingShipmentDetails.length) {
@@ -174,6 +232,7 @@ async function insertData(country, data, connection, sourceFile, searchTableAvai
     if (searchTableAvailable && (inserts.length || updates.length)) {
       await syncSearchSidecar(connection, [...inserts, ...updates]);
     }
+    if (inserts.length || updates.length) await markHsDirty(connection, [...inserts, ...updates]);
     await connection.commit();
     transactionStarted = false;
   } catch (error) {
@@ -200,7 +259,16 @@ async function batchInsertSql(country, fileNumber, options = {}) {
     : batch ? batch.pages.map(page => `${page}.json`)
       : (await fs.readdir(directory)).filter(file => /^\d+\.json$/.test(file)).sort((a, b) => Number.parseInt(a, 10) - Number.parseInt(b, 10));
   const connection = await database.getPool().getConnection();
+  let ingestLock = null;
   try {
+    // Keep the read/merge/write sequence serial across CLI and task worker processes.
+    const [[lock]] = await connection.execute("SELECT CONCAT('ig-ingest:', LEFT(SHA2(DATABASE(), 256), 40)) AS lockName");
+    ingestLock = lock.lockName;
+    const [[result]] = await connection.execute('SELECT GET_LOCK(?, 0) AS acquired', [ingestLock]);
+    if (Number(result.acquired) !== 1) {
+      ingestLock = null;
+      throw new Error('ImportGenius 已有入库进程正在合并数据，请待其结束后续跑本批次。');
+    }
     const [[searchTable]] = await connection.execute(
       "SELECT 1 FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'importgenius_search' LIMIT 1"
     );
@@ -223,6 +291,7 @@ async function batchInsertSql(country, fileNumber, options = {}) {
       }
     }
   } finally {
+    if (ingestLock) await connection.execute('SELECT RELEASE_LOCK(?)', [ingestLock]).catch(() => {});
     connection.release();
   }
 }

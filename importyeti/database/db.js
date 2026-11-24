@@ -4,6 +4,7 @@ const mysql = require('mysql2/promise');
 const configuration = require('../../config/environment');
 
 const schemaPath = path.join(__dirname, 'migrations/001_initial_schema.sql');
+const enrichmentSchemaPath = path.join(__dirname, 'migrations/002_importinfo_enrichment.sql');
 let pool;
 let poolEnvironment;
 
@@ -109,10 +110,18 @@ async function initializeSchema() {
     const schema = fs.readFileSync(schemaPath, 'utf8');
     const statements = schema.split(/;\s*(?:\r?\n|$)/).map(statement => statement.trim()).filter(Boolean);
     for (const statement of statements) await connection.query(statement);
+    await ensureImportInfoEnrichmentSchema(connection);
     return await ensurePerformanceIndexes(connection);
   } finally {
     connection.release();
   }
+}
+
+async function ensureImportInfoEnrichmentSchema(connection = getPool()) {
+  // Existing production databases only need this small checkpoint table. Do not
+  // rebuild the shipment/entity indexes when starting an enrichment run.
+  const schema = fs.readFileSync(enrichmentSchemaPath, 'utf8');
+  await connection.query(schema);
 }
 
 async function closePool() {
@@ -123,4 +132,4 @@ async function closePool() {
   await current.end();
 }
 
-module.exports = { getPool, initializeSchema, ensurePerformanceIndexes, hasPerformanceIndex, closePool, loadEnv, loadLocalEnv, getDatabaseSettings };
+module.exports = { getPool, initializeSchema, ensureImportInfoEnrichmentSchema, ensurePerformanceIndexes, hasPerformanceIndex, closePool, loadEnv, loadLocalEnv, getDatabaseSettings };

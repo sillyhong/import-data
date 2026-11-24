@@ -1,0 +1,11 @@
+node_modules
+.env
+.env.*
+*.log
+*.test.js
+coverage
+state
+data
+output
+reports
+.DS_Store

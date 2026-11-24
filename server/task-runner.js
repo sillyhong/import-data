@@ -3,11 +3,14 @@ const path = require('path');
 const crypto = require('crypto');
 const cron = require('node-cron');
 const { taskLogs, LOG_RELATIVE_DIRECTORY, LEGACY_LOG_RELATIVE_DIRECTORY } = require('./task-logs');
-const { getRobotCatalog, getRobotTask, validateRobotParams, assertRobotTaskAvailable } = require('./robot/catalog');
+const { getRobotCatalog, getRobotTasks, getRobotTask, validateRobotParams, assertRobotTaskAvailable } = require('./robot/catalog');
 const { createRobotOutputFilter } = require('./robot/runtime');
+const robotProgress = require('./robot/progress');
 const batchStorage = require('../importgenius/storage/batches');
 const { createBatchId, validateBatchId } = batchStorage;
 const { INTERVAL_DAYS, firstRunAt, advanceRunAt, createIntervalState } = require('./interval-schedule');
+const { normalizeImportInfoParams } = require('../importyeti/enrichment/profileUrl');
+const { normalizePilotParams } = require('./enrichment/bridge');
 
 const projectRoot = path.resolve(__dirname, '..');
 const workerPath = path.join(__dirname, 'tasks', 'worker.js');
@@ -23,17 +26,21 @@ const TASKS = [
   { id: 'importgenius.fetch-shipments', group: 'ImportGenius', name: '补充 shipment 明细', description: '读取选中采集批次的 importer JSON，补充当前站点的提单明细；同批次续跑跳过已完成记录，新批次不沿用旧批次详情。旧版数据可选 legacy。', params: ['country', 'pages', 'batchId'] },
   { id: 'importgenius.import-batch', group: 'ImportGenius', name: '批量写入 MySQL', description: '将选中采集批次（含 legacy 旧版数据）的指定页按公司 URL、提单号追加合并到 importgenius.raw；MySQL 自动计算商品描述，搜索侧表存在时同步描述。', params: ['country', 'pages', 'batchId'] },
   { id: 'importgenius.full-sync', group: 'ImportGenius', name: '完整采集流程', description: '新建独立采集批次，按列表、详情、入库顺序执行并保留历史 JSON；选择已有批次可跨日续跑，复用本批次已完成列表和详情，继续未完成阶段。', params: ['country', 'pages', 'batchId'] },
+  { id: 'lead.enrich-pilot', group: 'ImportGenius', name: '自动补全三家公司（可行性）', description: '从服务端配置的原始贸易记录出发，单次最多 3 家，自动搜索官网、社媒及采购或销售联系人。先核验免费搜索与联系人账户，默认每家补全最多 2 人，缺少密钥或额度时停止并说明原因。结果保存来源及核验状态，不发送邮件或消息。', params: [] },
+  { id: 'importgenius.hs-sync', group: '数据库', name: '同步 ImportGenius 商品税则库', description: '下载美国 USITC 官方当前税则，创建当前 ImportGenius 数据库中的 HS 分析侧表，并保存版本、定义与来源。不会改动原始贸易记录；下载失败时保留上次可用版本。首次分析公司前执行一次，后续可用来更新税则。', params: [] },
+  { id: 'importgenius.hs-classify', group: 'ImportGenius', name: '分析公司商品 HS 编码（继续 200 家）', description: '按数据库主键和待更新队列，继续处理最多 200 家公司，读取每家全部已存提单，保存多个 HS 六位编码、推断候选和原文证据。再次执行从检查点继续；资料不足会标记待核对或未知，不会强填编码。请先同步商品税则库。', params: [] },
+  { id: 'importgenius.hs-status', group: 'ImportGenius', name: '查看公司 HS 分析进度', description: '只读取当前 ImportGenius 数据库中的税则版本、公司分析状态、待处理数量和扫描检查点，结果显示在运行日志中。不会启动分析或更新记录。', params: [] },
   { id: 'importyeti.init', group: '数据库', name: '创建 ImportYeti 缺失表并补齐查询索引', description: '作用于当前环境配置的 ImportYeti 数据库：创建缺失表，并补齐档案队列、公司/供应商和提单的查询索引，便于保存数据和搜索。已有大表建索引可能耗时较长并影响写入。', params: [] },
   { id: 'importyeti.crawl', group: 'ImportYeti', name: '采集排队的公司与供应商档案', description: '处理已有队列中、符合采集深度的公司和供应商档案，单次不超过上方采集上限；将档案、贸易关系及页面可见提单写入数据库，并把范围内的关联档案加入队列。遵守网站抓取规则，遇到访问限制时暂停。', params: ['maxTargets', 'maxDepth', 'delayMs', 'retryFailed', 'retryBlocked'] },
   { id: 'importyeti.full-sync', group: 'ImportYeti', name: '完整采集流程', description: '准备 ImportYeti 表和索引，优先处理已有队列，并按剩余额度刷新超过 4 天的旧档案；采集公开档案、贸易关系和页面可见提单后直接写入 MySQL，最后输出数据概况。使用上方采集参数，首次需已有种子链接；受限目标默认不重试，ImportInfo 补充与 CSV 导出需单独执行。', params: ['maxTargets', 'maxDepth', 'delayMs', 'retryFailed', 'retryBlocked'] },
-  { id: 'importyeti.enrich', group: 'ImportYeti', name: '用 ImportInfo 补充匹配提单', description: '读取上方填写的 ImportInfo 公司档案，仅更新按提单号匹配到的本库记录；补充缺失的国家、港口、货品描述等信息，并保存公开的 HS 编码和来源。未匹配或页面未公开的信息无法补充。', params: ['profileUrl'] },
+  { id: 'importyeti.enrich', group: 'ImportYeti', name: '用 ImportInfo 补充匹配提单', description: '链接留空时，按上方数量与请求间隔，从本库已有提单的公司/供应商自动查找 ImportInfo 公开公司页，核对名称和提单号后补充缺失字段与公开 HS 编码；保存检查点，再次执行可续跑，受限即停止。填写链接时只补充指定页面。未找到、同名歧义或未匹配提单会跳过，页面未公开的信息无法补充。', params: ['profileUrl', 'maxTargets', 'delayMs', 'retryFailed'] },
   { id: 'importyeti.status', group: 'ImportYeti', name: '查看采集数据概况', description: '在运行日志中显示当前 ImportYeti 数据库的档案队列、公司/供应商和提单总量估算值；只读取数据，不会启动采集或更新记录。', params: [] },
   { id: 'importyeti.export', group: 'ImportYeti', name: '分块导出 CSV', description: '按主键分块读取并写出全部提单记录。', params: ['filename'] },
   { id: 'database.inspect', group: '数据库', name: '检查 ImportGenius 与 ImportYeti 数据库', description: '检查当前环境配置的 ImportGenius 和 ImportYeti 两个数据源，读取相关表的估算行数、存储占用和现有索引；分析列表翻页、商品搜索、采集队列等固定查询预计使用的索引，将结果输出到运行日志，帮助排查查询慢的原因。全程只读，不修改表、索引或业务数据。', params: [] },
   { id: 'database.ensure-indexes', group: 'ImportGenius', name: '盘点并补齐 ImportGenius 查询索引', description: '升级数据创建时间字段并补齐 ImportGenius 主表查询索引；从 importgenius.raw 分批回填历史描述到 importgenius_search，记录检查点，完成后创建全文索引，可续跑。同时检查并补齐 ImportYeti 查询索引。', params: [] },
   { id: 'tasks.cleanup-logs', group: '任务日志', name: '清理任务日志', description: '清理 logs/tasks/ 和旧 logs/scheduler/ 中超过保留天数的已结束日志；0 清理全部已结束日志，运行中的日志保留。', params: ['retentionDays'] },
 ];
-const definitions = new Map([...TASKS, ...getRobotCatalog().tasks].map(task => [task.id, task]));
+const definitions = new Map([...TASKS, ...getRobotTasks()].map(task => [task.id, task]));
 const runs = new Map();
 const latestRunByTask = new Map();
 let activeRunId = null;
@@ -60,6 +67,7 @@ function canonicalTaskId(taskId) {
 }
 
 function effectiveParams(taskId, params) {
+  if (taskId === 'lead.enrich-pilot') return normalizePilotParams(params);
   const result = JSON.parse(JSON.stringify(params));
   if (taskId.startsWith('importgenius.')) {
     if (typeof result.country === 'string') result.country = result.country.trim().toLowerCase();
@@ -81,6 +89,7 @@ function effectiveParams(taskId, params) {
       .map(country => typeof country === 'string' ? country.trim().toLowerCase() : country);
   }
   if (taskId === 'tasks.cleanup-logs' && result.retentionDays === undefined) result.retentionDays = 30;
+  if (taskId === 'importyeti.enrich') return normalizeImportInfoParams(result);
   return result;
 }
 
@@ -132,6 +141,7 @@ function summarize(run) {
     exitCode: run.exitCode,
     error: run.error,
     logPersistenceError: run.logPersistenceError || null,
+    progressPersistenceError: run.progressPersistenceError || null,
     stopRequestedAt: run.stopRequestedAt || null,
     logs: run.logs.slice(-80),
   };
@@ -140,7 +150,7 @@ function summarize(run) {
 async function acquireTaskLocks(taskId) {
   const resources = taskId === 'database.ensure-indexes'
     ? ['importgenius', 'importyeti']
-    : taskId.startsWith('importgenius.')
+    : taskId.startsWith('importgenius.') && taskId !== 'importgenius.hs-status'
       ? ['importgenius']
       : taskId.startsWith('importyeti.') && taskId !== 'importyeti.status'
         ? ['importyeti']
@@ -265,6 +275,10 @@ async function runTask(taskId, params = {}, options = {}) {
       }
     }
     if (!run.stopRequested) run.distributedLocks = await acquireTaskLocks(taskId);
+    if (!run.stopRequested && runParams.previewId) {
+      run.robotProgressExpected = true;
+      await robotProgress.consumeSelection(taskId, runParams.previewId, runId);
+    }
   } catch (error) {
     if (!run.logInitialized) {
       reportLogError(run, error);
@@ -299,10 +313,12 @@ async function runTask(taskId, params = {}, options = {}) {
         ...process.env,
         TASK_ENV: getEnvironment(),
         ENV: getEnvironment() === 'production' ? 'production' : 'dev',
+        ...(getRobotTask(taskId) ? { IMPORT_DATA_ROBOT_RUN_ID: runId } : {}),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     run.child = child;
+    if (getRobotTask(taskId) && robotProgress.hasScenario(taskId)) run.robotProgressExpected = true;
   } catch (error) {
     run.status = 'failed';
     run.error = error.message;
@@ -385,6 +401,8 @@ async function finishRun(run) {
   }
   run.distributedLocks = [];
   run.child = null;
+  await robotProgress.finishProgress(run);
+  if (run.progressPersistenceError) pushLog(run, 'stderr', `[task-runner] ${run.progressPersistenceError}\n`);
   if (run.logRecord) {
     try {
       await run.logRecord.update({
@@ -392,6 +410,7 @@ async function finishRun(run) {
         exitCode: run.exitCode, error: run.error,
         stopRequestedAt: run.stopRequestedAt || null,
         logPersistenceError: run.logPersistenceError || null,
+        progressPersistenceError: run.progressPersistenceError || null,
       });
       await run.logRecord.flush();
     } catch (error) {
@@ -691,7 +710,7 @@ function getCatalog() {
   const robotCatalog = getRobotCatalog();
   return {
     environment: getEnvironment(),
-    productionControlConfigured: Boolean(process.env.TASK_CONTROL_TOKEN),
+    robotReadTokenConfigured: Boolean(process.env.TASK_CONTROL_TOKEN),
     serverTime: new Date().toISOString(),
     activeRunId,
     logDirectory: LOG_RELATIVE_DIRECTORY,

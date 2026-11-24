@@ -204,3 +204,46 @@
     min-width: 0;
   }
 }
+
+.importgenius .ig-hs-overview.ant-card { margin-bottom: 10px; border-color: #e4eaf2; }
+.ig-hs-overview-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 9px; }
+.ig-hs-version { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin-bottom: 8px; font-size: 12px; color: #607187; }
+.ig-hs-counts { display: flex; flex-wrap: wrap; gap: 7px 20px; font-size: 12px; color: #8190a4; }
+.ig-hs-counts strong { color: #304660; margin-left: 3px; }
+.ig-hs-note, .ig-hs-filter-note { color: #8190a4; font-size: 11px; line-height: 1.7; overflow-wrap: anywhere; }
+.ig-hs-overview .ig-hs-note { margin: 8px 0 0; }
+.ig-hs-filters { margin-top: 8px; padding-top: 8px; border-top: 1px solid #edf1f6; }
+.ig-hs-filter-note { margin: 0 0 6px; }
+.ig-hs-row-profile { display: flex; flex-direction: column; gap: 5px; }
+.ig-hs-row-profile .ant-tag { margin-right: 3px; font-size: 11px; }
+.ig-hs-row-profile .ant-btn-link { align-self: flex-start; padding: 0; height: auto; font-size: 12px; }
+.ig-hs-row-primary { font-size: 12px; color: #607187; }
+.ig-hs-row-primary strong { color: #304660; }
+.ig-hs-drawer h3 { color: #304660; font-size: 16px; margin: 22px 0 12px; }
+.ig-hs-drawer .ant-alert { margin-bottom: 14px; }
+.ig-hs-drawer .ant-descriptions-item-content { overflow-wrap: anywhere; }
+.ig-hs-drawer .ig-hs-profile-meta { margin: 16px 0; }
+.ig-hs-candidate { border: 1px solid #e4eaf2; border-radius: 9px; padding: 13px; margin: 10px 0; background: #fff; }
+.ig-hs-candidate-heading, .ig-hs-evidence-heading { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+.ig-hs-candidate-heading > a { font-size: 12px; }
+.ig-hs-candidate .ant-descriptions-item { padding-bottom: 8px; }
+.ig-hs-candidate .ant-descriptions-item:last-child { padding-bottom: 0; }
+.ig-hs-text { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.8; }
+.ig-hs-text > div + div { margin-top: 4px; }
+.ig-hs-evidence { border: 1px solid #e4eaf2; border-radius: 10px; padding: 16px; margin: 14px 0; background: #f8fafc; }
+.ig-hs-evidence blockquote { border-left: 3px solid #a8c6e8; margin: 0; padding: 8px 12px; background: #fff; color: #304660; }
+.ig-hs-evidence-heading .ant-typography-secondary { font-size: 12px; }
+.ig-hs-reported + .ig-hs-reported { margin-top: 10px; }
+.ig-hs-official-links { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 15px 0 8px; }
+.ig-hs-notes { padding: 12px; border-radius: 8px; background: #f5f8fc; }
+@media (max-width: 767px) {
+  .ig-hs-overview-heading { align-items: flex-start; }
+  .ig-hs-overview-heading > div:first-child { display: flex; flex-direction: column; gap: 4px; }
+  .ig-hs-filters { row-gap: 7px !important; }
+  .ig-hs-filter-note { margin: 0; }
+  .ig-hs-drawer .ant-drawer-body { padding: 16px; }
+  .ig-hs-evidence { padding: 12px; }
+  .ig-hs-candidate { padding: 11px; }
+  .ig-hs-drawer .ant-descriptions-item-label { white-space: normal; }
+}
+.ig-query-error { margin: 10px 0; }

@@ -26,8 +26,19 @@ function requireCountry(value) {
 }
 
 async function run(taskId, params) {
+  if (taskId === 'lead.enrich-pilot') {
+    return require('../enrichment/bridge').runPilot(params);
+  }
   if (taskId.startsWith('robot.')) {
     return require('../robot/runtime').runRobotTask(taskId, params);
+  }
+  if (taskId.startsWith('importgenius.hs-')) {
+    const hs = require('../../importgenius/hs/workflow');
+    const method = { 'importgenius.hs-sync': 'sync', 'importgenius.hs-classify': 'classify', 'importgenius.hs-status': 'status' }[taskId];
+    if (!method) throw new Error('未知 HS 分析任务。');
+    const result = await hs[method](params);
+    console.log(JSON.stringify(result, null, 2));
+    return result;
   }
   if (taskId === 'importgenius.fetch-importers') {
     const { fetchImporter } = require('../../importgenius/crawler/fetchImporter');
@@ -101,8 +112,14 @@ async function run(taskId, params) {
   }
 
   if (taskId === 'importyeti.enrich') {
-    const { enrichFromImportInfo, parseImportInfoProfileUrl } = require('../../importyeti/enrichment/importinfo');
-    return enrichFromImportInfo(parseImportInfoProfileUrl(requireString(params.profileUrl, 'profileUrl')));
+    const { normalizeImportInfoParams } = require('../../importyeti/enrichment/profileUrl');
+    const options = normalizeImportInfoParams(params);
+    if (options.profileUrl) {
+      const { enrichFromImportInfo } = require('../../importyeti/enrichment/importinfo');
+      return enrichFromImportInfo(options.profileUrl);
+    }
+    const { enrichBatchFromImportInfo } = require('../../importyeti/enrichment/batchImportInfo');
+    return enrichBatchFromImportInfo(options);
   }
 
   if (taskId === 'importyeti.status') {
@@ -157,7 +174,10 @@ async function main() {
   try {
     await run(taskId, params);
   } finally {
-    if (!taskId?.startsWith('robot.')) {
+    if (taskId?.startsWith('importgenius.hs-')) await require('../../importgenius/hs/store').closePool().catch(() => {});
+    if (taskId?.startsWith('robot.')) {
+      await require('../../my-robot/storage').closePool().catch(() => {});
+    } else if (taskId !== 'lead.enrich-pilot') {
       await Promise.all([
         require('../../importyeti/database/db').closePool().catch(() => {}),
         require('../../importgenius/database/db').closePool().catch(() => {}),
@@ -167,7 +187,9 @@ async function main() {
 }
 
 main().catch(error => {
-  if (process.argv[2]?.startsWith('robot.')) {
+  if (process.argv[2] === 'lead.enrich-pilot') {
+    console.error(JSON.stringify({ event: 'lead_enrichment_failed', code: error.code || 'ENRICHMENT_ERROR' }));
+  } else if (process.argv[2]?.startsWith('robot.')) {
     const { EVENT_PREFIX } = require('../robot/runtime');
     const code = error.robotCode || (error.status === 400 ? 'invalidParams' : error.status === 503 || error.status === 404 ? 'unavailable' : 'scriptFailed');
     console.error(`${EVENT_PREFIX}${JSON.stringify({ type: 'failed', code })}`);

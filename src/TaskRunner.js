@@ -7,6 +7,7 @@ import { getImportGeniusBatches, getTaskCatalog, getTaskRun, runTask, stopTask, 
 import './TaskRunner.css';
 
 const { Text, Paragraph } = Typography;
+const isImportGeniusCollectionTask = taskId => ['importgenius.fetch-importers', 'importgenius.fetch-shipments', 'importgenius.import-batch', 'importgenius.full-sync'].includes(taskId);
 const COUNTRY_OPTIONS = [
   { value: 'usa', label: '美国 · USA' },
   { value: 'india', label: '印度 · India' },
@@ -26,12 +27,15 @@ const COUNTRY_OPTIONS = [
 const TASK_HELP = {
   'importgenius.fetch-importers': '新建采集会按上海日期和唯一批次保存列表，同一天多次采集也不会覆盖历史。续跑已有批次仅补未完成的列表页，不刷新已保存的页面；要读取站点最新列表，请选择新建采集。',
   'importgenius.fetch-shipments': '使用下方选定批次的列表 JSON，仅补充该批次缺失的 shipment 明细。新批次重新采集详情，同批次续跑复用已完成结果。详情内容来自实际补抓时的站点，批次日期不代表网站的历史详情版本。',
-  'importgenius.import-batch': '从选定批次读取指定页码并写入 MySQL，按公司 URL 和提单号追加去重。重复执行可继续入库；相同提单号的字段修正不属于当前追加合并规则。历史未分批数据也可显式选择。',
+  'importgenius.import-batch': '从选定批次读取指定页码并写入 MySQL，按公司 URL 和提单号合并去重；同提单的非空字段修正会更新记录，已有 HS 画像会标记为待更新。重复执行可继续入库，历史未分批数据也可显式选择。',
   'importgenius.full-sync': '新建采集会创建一个独立批次，列表、详情、入库全程使用该批次并保留 JSON。续跑需选择原批次，仅继续未完成阶段，跨日也不会改读当天其他批次。新批次重新抓取详情，不复制旧批次的 shipments。',
+  'importgenius.hs-sync': 'HS 六位是国际商品分类编码，HTS 十位是美国更细的商品统计分类。本任务下载官方编码和定义并保存版本，供离线分析使用；导出文件不包含全部类注和章注，因此定义匹配不能代替完整归类核对。首次分析和税则更新时执行，不修改公司原始提单。',
+  'importgenius.hs-classify': '按公司主键继续最多 200 家，每家检查全部已存提单。公司可以有多个商品编码；同一编码的支持数按不同提单去重。原文编码、规则推断和待核对候选分开保存。覆盖只代表库中已存明细，不等于网站声明的历史总票数。再次点击从检查点继续，处理全库可使用 CLI --all。',
+  'importgenius.hs-status': '读取当前税则版本、公司状态数量、等待更新的记录和扫描检查点，只查看数据库，不下载税则或启动商品分析。详细候选、原文和缺失属性可到 ImportGenius 公司列表的 HS 证据中查看。',
   'importyeti.init': '数据表用来保存公司、供应商、提单及它们的关系；索引类似书的目录，用来加快搜索和排序。本任务会创建缺失表，并为已有表补充缺失的查询索引，不会清空已有记录。大表建索引需要扫描数据，可能耗时较长并影响写入。',
   'importyeti.crawl': '采集队列保存数据库中已登记的采集目标链接及其处理状态；贸易关系指公开页面展示的公司与供应商往来。此任务使用上方的采集上限、采集深度、请求间隔和重试选项。robots.txt 是网站公布的自动抓取规则；规则禁止抓取或网站限制访问时，任务会暂停。',
-  'importyeti.full-sync': '依次创建缺失表并补齐索引、将至少 4 天前完成的档案重新排队、采集公司与供应商档案及页面可见提单并写入 MySQL，最后输出数据概况。使用上方采集参数，已有队列进度会保留。受限目标默认不会自动重试；ImportInfo 补充需要单独填写档案链接执行。',
-  'importyeti.enrich': 'ImportInfo 是另一个展示公开货运信息的网站。提单是运输货物的单据，本任务用提单号匹配本库记录，并补充原先为空的业务字段；提单号可能被规范化，来源信息也会更新。HS 编码是海关对商品的分类编码，仅保存公开页面提供的编码，不根据描述推测。只读取填写的公司档案页面，不会遍历整个网站。',
+  'importyeti.full-sync': '依次创建缺失表并补齐索引、将至少 4 天前完成的档案重新排队、采集公司与供应商档案及页面可见提单并写入 MySQL，最后输出数据概况。使用上方采集参数，已有队列进度会保留。受限目标默认不会自动重试；ImportInfo 补充通过单独任务执行，链接留空可自动批量查找。',
+  'importyeti.enrich': '链接留空时，从本库待补充公司自动查找 ImportInfo 公开档案，按提单号匹配已有记录并补充缺失字段，保存进度以便续跑；使用上方单次上限、请求间隔和普通失败重试选项，采集深度不影响自动补充。填写具体公司链接时仅处理该页面，例如 https://www.importinfo.com/gemtek-vietnam-corporation-limited。遇到访问限制会停止；公开 HS 编码及来源会保留，不根据描述推测。',
   'importyeti.status': '估算值来自 MySQL 的表统计信息，可能与实际精确数量不同。档案队列总量包括待处理、完成、失败和受限的档案，并非剩余待采集数量。点击执行后，在“运行详情与日志”查看结果：targets 是队列档案数，entities 是公司/供应商数，shipments 是提单数。',
   'importyeti.export': 'CSV 是 Excel 等表格软件可打开的文本表格。分块导出表示按记录的唯一编号（主键），每批最多读取 1000 条提单，减少内存占用。文件写入当前后端服务的 exports/ 目录，不会自动下载到浏览器；文件名取自上方输入。',
   'database.inspect': '索引类似书的目录，用来加快查找。EXPLAIN 查询计划表示 MySQL 预计采用的查找方式，包括使用的索引和估算扫描行数。本任务分析预设的翻页、搜索、队列等查询示例，不实际执行这些业务查询或测量耗时。结果在运行日志中按 ImportGenius 和 ImportYeti 分别列出，包含 MySQL 版本、表的统计信息、索引和查询计划；不会自动创建或修复索引。',
@@ -59,6 +63,23 @@ function parsePages(value) {
   }
   if (!pages.size || pages.size > 20) throw new Error('请输入 1 到 20 个有效页码。');
   return [...pages].sort((a, b) => a - b);
+}
+
+function normalizeImportInfoProfileUrl(value) {
+  const text = String(value || '').trim();
+  if (!text) throw new Error('请先填写 ImportInfo 公司档案链接，再执行“用 ImportInfo 补充匹配提单”。');
+  if (text.length > 512) throw new Error('ImportInfo 公司档案链接不能超过 512 个字符。');
+  let url;
+  try { url = new URL(text); }
+  catch (_) { throw new Error('请输入完整的 ImportInfo 公司档案链接，例如 https://www.importinfo.com/gemtek-vietnam-corporation-limited。'); }
+  if (url.protocol !== 'https:' || !['www.importinfo.com', 'importinfo.com'].includes(url.hostname.toLowerCase()) ||
+      !/^\/[a-z0-9][a-z0-9-]*\/?$/i.test(url.pathname) || url.search || url.hash || /[?#]/.test(text) || url.username || url.password || url.port || /\s/.test(text)) {
+    throw new Error('请填写 HTTPS 的 ImportInfo 公司档案链接，仅包含一个公司名称路径，不得带查询参数、锚点、账号或自定义端口。');
+  }
+  if (['search', 'manifest', 'login', 'pricing', 'register', 'companies', 'shippers', 'importers', 'vessels', 'contact', 'privacy', 'terms', 'faq'].includes(url.pathname.replace(/\//g, '').toLowerCase())) {
+    throw new Error('请填写具体公司的 ImportInfo 档案链接，不支持搜索、目录、登录或其他功能页面。');
+  }
+  return `https://www.importinfo.com${url.pathname.replace(/\/$/, '')}`;
 }
 
 function statusLabel(status) {
@@ -146,12 +167,14 @@ function TaskRunner() {
   const [retryFailed, setRetryFailed] = useState(false);
   const [retryBlocked, setRetryBlocked] = useState(false);
   const [profileUrl, setProfileUrl] = useState('');
+  const [profileUrlError, setProfileUrlError] = useState('');
+  const profileUrlInputRef = useRef(null);
+  const profileUrlFieldRef = useRef(null);
   const [exportFilename, setExportFilename] = useState('importyeti-shipments.csv');
   const [taskLogRetentionDays, setTaskLogRetentionDays] = useState(30);
   const [inspectedTaskId, setInspectedTaskId] = useState('');
   const [inspectedRun, setInspectedRun] = useState(null);
   const [pendingAction, setPendingAction] = useState(null);
-  const [productionToken, setProductionToken] = useState('');
   const [productionConfirmed, setProductionConfirmed] = useState(false);
   const [activeSection, setActiveSection] = useState('importgenius');
   const [stoppingRunId, setStoppingRunId] = useState('');
@@ -279,7 +302,7 @@ function TaskRunner() {
   const environmentText = environment === 'local' ? '本地环境' : environment === 'production' ? '生产环境' : '环境未配置';
   const running = Boolean(catalog?.activeRunId);
 
-  const executeAction = async (action, control = {}) => {
+  const executeAction = async action => {
     if (action.type === 'stop') {
       if (stopRequestRef.current === action.runId) return;
       stopRequestRef.current = action.runId;
@@ -287,7 +310,7 @@ function TaskRunner() {
     }
     try {
       if (action.type === 'run') {
-        const run = await runTask(action.taskId, action.params, control);
+        const run = await runTask(action.taskId, action.params);
         if (action.taskId.startsWith('importgenius.') && run.params?.batchId && !action.params.batchId) {
           preferredBatchRef.current = { country: action.params.country, batchId: run.params.batchId };
           setPendingCreatedBatch(preferredBatchRef.current);
@@ -302,7 +325,7 @@ function TaskRunner() {
           messageApi.success(run.status === 'success' ? `已完成：${action.label}` : `已启动：${action.label}`);
         }
       } else if (action.type === 'stop') {
-        const run = await stopTask(action.taskId, action.runId, control);
+        const run = await stopTask(action.taskId, action.runId);
         setInspectedTaskId(action.taskId);
         setInspectedRun(run);
         setCatalog(current => current ? {
@@ -311,7 +334,7 @@ function TaskRunner() {
         } : current);
         messageApi.success(run.status === 'stopping' ? '已请求终止任务，正在等待进程退出。' : `任务${statusLabel(run.status)[0]}。`);
       } else {
-        await updateTaskScheduler(action.action, control, action.schedulerId);
+        await updateTaskScheduler(action.action, action.schedulerId);
         messageApi.success(`${action.schedulerName || '定时任务'}${action.action === 'start' ? '已启动' : '已停止'}。`);
       }
       await loadCatalog();
@@ -328,9 +351,8 @@ function TaskRunner() {
 
   const requestAction = action => {
     if (environment === 'unknown') return;
-    const readOnlyRun = action.type === 'run' && ['importyeti.status', 'database.inspect'].includes(action.taskId);
+    const readOnlyRun = action.type === 'run' && ['importyeti.status', 'database.inspect', 'importgenius.hs-status'].includes(action.taskId);
     if (isProduction && !readOnlyRun) {
-      setProductionToken('');
       setProductionConfirmed(false);
       setPendingAction(action);
       return;
@@ -339,18 +361,17 @@ function TaskRunner() {
   };
 
   const handleConfirmProduction = () => {
-    if (!productionToken.trim() || !productionConfirmed) return;
+    if (!productionConfirmed) return;
     const action = pendingAction;
     setPendingAction(null);
-    executeAction(action, { token: productionToken.trim(), confirmed: true });
-    setProductionToken('');
+    executeAction(action);
     setProductionConfirmed(false);
   };
 
   const startTask = (taskId, label) => {
     try {
       let params = {};
-      if (taskId.startsWith('importgenius.')) {
+      if (isImportGeniusCollectionTask(taskId)) {
         if (!batchCatalogReady) throw new Error('批次服务尚未就绪，请重启 API 后刷新。');
         params = { country: taskCountry, pages: parsePages(pageExpression) };
         if (usesExistingBatch(taskId, collectionMode)) {
@@ -367,7 +388,27 @@ function TaskRunner() {
         retryFailed,
         retryBlocked,
       };
-      if (taskId === 'importyeti.enrich') params = { profileUrl };
+      if (taskId === 'importyeti.enrich') {
+        if (!profileUrl.trim()) {
+          setProfileUrlError('');
+          setProfileUrl('');
+          params = { profileUrl: '', maxTargets: crawlTargets, delayMs: crawlDelay, retryFailed };
+        } else {
+          try {
+            const canonicalProfileUrl = normalizeImportInfoProfileUrl(profileUrl);
+            setProfileUrlError('');
+            setProfileUrl(canonicalProfileUrl);
+            params = { profileUrl: canonicalProfileUrl };
+          } catch (error) {
+            setProfileUrlError(error.message);
+            window.requestAnimationFrame(() => {
+              profileUrlFieldRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+              profileUrlInputRef.current?.focus({ preventScroll: true });
+            });
+            throw error;
+          }
+        }
+      }
       if (taskId === 'importyeti.export') params = { filename: exportFilename };
       if (isLogCleanupTask(taskId)) {
         if (!Number.isInteger(taskLogRetentionDays) || taskLogRetentionDays < 0 || taskLogRetentionDays > 3650) {
@@ -417,7 +458,7 @@ function TaskRunner() {
         const canStop = run?.status === 'running' && run.runId === catalog?.activeRunId;
         const needsBatch = usesExistingBatch(task.id, collectionMode);
         const batchUnavailable = needsBatch && (batchesError || !selectedBatch || batchPageError);
-        const batchServiceUnavailable = task.id.startsWith('importgenius.') && !batchCatalogReady;
+        const batchServiceUnavailable = isImportGeniusCollectionTask(task.id) && !batchCatalogReady;
         return (
           <Col xs={24} xl={isLogCleanup ? 24 : 12} key={task.id}>
             <Card className={`task-item-card${isLogCleanup ? ' scheduler-log-card' : ''}`} bordered={false}>
@@ -453,7 +494,7 @@ function TaskRunner() {
                   type="primary"
                   danger={isLogCleanup}
                   icon={<ThunderboltOutlined />}
-                  disabled={environment === 'unknown' || running || batchServiceUnavailable || Boolean(batchUnavailable) || (isProduction && !catalog?.productionControlConfigured && !['importyeti.status', 'database.inspect'].includes(task.id))}
+                  disabled={environment === 'unknown' || running || batchServiceUnavailable || Boolean(batchUnavailable)}
                   onClick={() => startTask(task.id, task.name)}
                 >
                   {isLogCleanup ? '执行清理' : task.id === 'importyeti.status' ? '读取数据概况' : '执行任务'}
@@ -462,7 +503,7 @@ function TaskRunner() {
                   danger
                   icon={<StopOutlined />}
                   loading={stopPending}
-                  disabled={!canStop || stopPending || environment === 'unknown' || (isProduction && !catalog?.productionControlConfigured)}
+                  disabled={!canStop || stopPending || environment === 'unknown'}
                   onClick={() => requestAction({ type: 'stop', taskId: task.id, runId: run.runId, label: `终止：${task.name}` })}
                 >
                   {stopPending ? '终止中' : '终止任务'}
@@ -488,10 +529,6 @@ function TaskRunner() {
       />
 
       {loadError && <Alert type="error" showIcon message={loadError} action={<Button size="small" icon={<ReloadOutlined />} onClick={loadCatalog}>重试</Button>} />}
-      {isProduction && !catalog?.productionControlConfigured && (
-        <Alert className="task-alert" type="error" showIcon message="生产控制令牌未配置，生产环境当前只读。" description="请在服务端配置 TASK_CONTROL_TOKEN 后重启 API 服务。" />
-      )}
-
       <Card className="task-environment-card" bordered={false}>
         <div className="task-environment-main">
           <div>
@@ -613,30 +650,49 @@ function TaskRunner() {
               <Col xs={12} sm={12} xl={8}>
                 <Text className="task-field-label">
                   单次采集上限（档案数）
-                  <TaskHelp label="单次采集上限" text="仅用于采集档案任务。100 表示本次最多处理 100 次公司或供应商档案，失败尝试也计入上限，并非成功新增 100 条提单。队列中没有可处理档案或遇到网站限制时会提前结束。" />
+                  <TaskHelp label="单次采集上限" text="用于档案采集、完整流程，以及链接留空的 ImportInfo 自动补充。100 表示本轮最多处理 100 个采集目标；自动补充时为最多 100 家公司，失败尝试也计入上限，并非成功新增 100 条提单。没有可处理目标或遇到访问限制时会提前结束。" />
                 </Text>
                 <InputNumber size="large" min={1} max={1000} value={crawlTargets} onChange={value => setCrawlTargets(value || 1)} />
               </Col>
               <Col xs={12} sm={12} xl={8}>
                 <Text className="task-field-label">
                   采集深度
-                  <TaskHelp label="采集深度" text="仅用于采集档案任务。从最初加入队列的档案向外查找贸易伙伴：0 只访问起始档案；1 可访问直接关联的公司或供应商；2 再向外扩展一层。实际读取队列中深度不超过该值的档案，仍受单次采集上限限制。" />
+                  <TaskHelp label="采集深度" text="用于 ImportYeti 档案采集，不影响 ImportInfo 自动补充。从最初加入队列的档案向外查找贸易伙伴：0 只访问起始档案；1 可访问直接关联的公司或供应商；2 再向外扩展一层。实际读取队列中深度不超过该值的档案，仍受单次采集上限限制。" />
                 </Text>
                 <InputNumber size="large" min={0} max={5} value={crawlDepth} onChange={value => setCrawlDepth(value ?? 0)} />
               </Col>
               <Col xs={24} sm={12} xl={8}>
                 <Text className="task-field-label">
                   请求间隔（毫秒）
-                  <TaskHelp label="请求间隔" text="仅用于采集档案任务，控制处理相邻档案之间的等待时间。1000 毫秒等于 1 秒，例如 3000 表示等待 3 秒；当前最低为 2000 毫秒。间隔越长，整体采集所需时间越长。" />
+                  <TaskHelp label="请求间隔" text="用于档案采集、完整流程和 ImportInfo 自动补充，控制相邻请求之间的等待时间。1000 毫秒等于 1 秒，例如 3000 表示等待 3 秒；当前最低为 2000 毫秒。间隔越长，整体任务所需时间越长。" />
                 </Text>
                 <InputNumber size="large" min={2000} max={60000} step={500} value={crawlDelay} onChange={value => setCrawlDelay(value || 2000)} />
               </Col>
               <Col xs={24} sm={12} xl={12}>
-                <Text className="task-field-label">
-                  ImportInfo 公司档案链接
-                  <TaskHelp label="ImportInfo 公司档案链接" text="仅用于“用 ImportInfo 补充匹配提单”。填写 ImportInfo 的公司公开档案链接，例如 https://www.importinfo.com/company-name；只读取该页面公开的舱单并匹配本库已有提单，不接受搜索页或 ImportYeti 链接。" />
-                </Text>
-                <Input size="large" value={profileUrl} onChange={event => setProfileUrl(event.target.value)} placeholder="https://www.importinfo.com/company-name" />
+                <div ref={profileUrlFieldRef}>
+                  <label className="task-field-label" htmlFor="importinfo-profile-url">
+                    ImportInfo 公司档案链接
+                    <span className="task-field-optional">可选 · 指定单家公司</span>
+                    <TaskHelp label="ImportInfo 公司档案链接" text="仅用于“用 ImportInfo 补充匹配提单”。留空时自动从本库待补充公司查找公开档案、匹配已有提单并保存续跑进度；填写时仅处理这家公司，例如 https://www.importinfo.com/gemtek-vietnam-corporation-limited。非空链接必须是 HTTPS 公司档案，不接受查询参数、搜索页或 ImportYeti 链接。" />
+                  </label>
+                  <Input
+                    id="importinfo-profile-url"
+                    ref={profileUrlInputRef}
+                    size="large"
+                    type="url"
+                    inputMode="url"
+                    autoCapitalize="none"
+                    spellCheck={false}
+                    value={profileUrl}
+                    status={profileUrlError ? 'error' : undefined}
+                    aria-invalid={Boolean(profileUrlError)}
+                    aria-describedby={`importinfo-profile-hint${profileUrlError ? ' importinfo-profile-error' : ''}`}
+                    onChange={event => { setProfileUrl(event.target.value); setProfileUrlError(''); }}
+                    placeholder="留空自动批量，或填写 ImportInfo 公司档案链接"
+                  />
+                  <div id="importinfo-profile-hint" className="task-field-hint">留空自动查找本库待补充公司的公开页面，按提单号匹配已有记录；使用上方数量、间隔与普通失败重试选项，深度不影响。进度可续跑，遇到访问限制停止。</div>
+                  {profileUrlError && <div id="importinfo-profile-error" className="task-field-error" role="alert">{profileUrlError}</div>}
+                </div>
               </Col>
               <Col xs={24} sm={12} xl={12}>
                 <Text className="task-field-label">
@@ -649,7 +705,7 @@ function TaskRunner() {
                 <Space wrap>
                   <span>
                     <Checkbox checked={retryFailed} onChange={event => setRetryFailed(event.target.checked)}>重试采集失败的档案</Checkbox>
-                    <TaskHelp label="重试采集失败的档案" text="仅用于采集档案任务。勾选后，将队列中标记为失败的档案也纳入本次尝试，仍受采集上限、深度和重试等待时间限制；不勾选时跳过标记为失败的档案。" />
+                    <TaskHelp label="重试采集失败的档案" text="用于档案采集和链接留空的 ImportInfo 自动补充。勾选后，将之前标记为普通失败的档案或公司也纳入本次尝试，仍受单次上限和重试等待时间限制；不勾选时跳过这些失败目标。自动补充不使用采集深度，遇到访问限制仍停止。" />
                   </span>
                   <span>
                     <Checkbox checked={retryBlocked} onChange={event => setRetryBlocked(event.target.checked)}>重试被网站限制的档案</Checkbox>
@@ -690,7 +746,7 @@ function TaskRunner() {
                       {isImportYeti ? (
                         <>
                           <div><Text type="secondary">创建缺失表及索引 → 将至少 4 天前完成的档案重新排队 → 采集公司、供应商、贸易关系及页面可见提单并写入 MySQL → 输出概况。</Text></div>
-                          <div><Text type="secondary">每轮最多 {scheduler.params?.maxTargets ?? 100} 个档案，深度 {scheduler.params?.maxDepth ?? 2}，请求间隔 {(scheduler.params?.delayMs ?? 3000) / 1000} 秒；重试普通失败，不自动重试受限目标。ImportInfo 补充需单独填写链接执行。</Text></div>
+                          <div><Text type="secondary">每轮最多 {scheduler.params?.maxTargets ?? 100} 个档案，深度 {scheduler.params?.maxDepth ?? 2}，请求间隔 {(scheduler.params?.delayMs ?? 3000) / 1000} 秒；重试普通失败，不自动重试受限目标。ImportInfo 补充请单独执行，留空链接可自动批量查找。</Text></div>
                           <div><Text type="secondary">首次使用需先添加公司或供应商种子链接；队列为空时不会自动遍历整个网站。</Text></div>
                           <div><Text type="secondary">首次启用后第 4 天零点触发，之后每隔 4 天执行；计划时间持久保存，跨月或重启不会重新计时。</Text></div>
                         </>
@@ -713,7 +769,7 @@ function TaskRunner() {
                 </Row>
                 {scheduler.lastError && <Alert className="task-inline-alert" type="warning" showIcon message={scheduler.lastError} />}
                 <div className="task-scheduler-actions">
-                  <Button type={scheduler.enabled ? 'default' : 'primary'} aria-label={`${actionLabel}：${schedulerName}`} disabled={environment === 'unknown' || (isProduction && !catalog?.productionControlConfigured)} onClick={() => requestAction({ type: 'scheduler', schedulerId: scheduler.id, schedulerName, action, label: `${actionLabel}：${schedulerName}` })}>
+                  <Button type={scheduler.enabled ? 'default' : 'primary'} aria-label={`${actionLabel}：${schedulerName}`} disabled={environment === 'unknown'} onClick={() => requestAction({ type: 'scheduler', schedulerId: scheduler.id, schedulerName, action, label: `${actionLabel}：${schedulerName}` })}>
                     {actionLabel}
                   </Button>
                   {running && <Tag color="processing">当前有任务执行中 · {catalog?.activeRunId}</Tag>}
@@ -762,14 +818,12 @@ function TaskRunner() {
         visible={Boolean(pendingAction)}
         okText={pendingAction?.type === 'stop' ? '确认终止' : '确认执行'}
         cancelText="取消"
-        onCancel={() => { setPendingAction(null); setProductionToken(''); setProductionConfirmed(false); }}
+        onCancel={() => { setPendingAction(null); setProductionConfirmed(false); }}
         onOk={handleConfirmProduction}
-        okButtonProps={{ danger: pendingAction?.type === 'stop' || isLogCleanupTask(pendingAction?.taskId), disabled: !productionToken.trim() || !productionConfirmed }}
+        okButtonProps={{ danger: pendingAction?.type === 'stop' || isLogCleanupTask(pendingAction?.taskId), disabled: !productionConfirmed }}
         destroyOnClose
       >
         <Alert className="task-modal-warning" type="warning" showIcon message={`即将在生产环境执行：${pendingAction?.label || pendingAction?.taskId || '任务操作'}`} description={pendingAction?.type === 'stop' ? '将终止所选任务的当前运行进程，已保存的数据与日志保留。' : isLogCleanupTask(pendingAction?.taskId) ? `将清理 ${logDirectory} 及旧目录 ${legacyLogDirectory} 中${pendingAction.params.retentionDays === 0 ? '全部' : `超过 ${pendingAction.params.retentionDays} 天的`}已结束日志，运行中的日志保留。` : '此操作连接当前生产服务器配置的数据源。数据库写入、索引构建、外部抓取和定时器启停均会真实生效。'} />
-        <Text className="task-field-label">TASK_CONTROL_TOKEN</Text>
-        <Input.Password value={productionToken} onChange={event => setProductionToken(event.target.value)} autoComplete="new-password" />
         <Checkbox className="task-production-checkbox" checked={productionConfirmed} onChange={event => setProductionConfirmed(event.target.checked)}>
           我已确认在生产环境执行此操作
         </Checkbox>

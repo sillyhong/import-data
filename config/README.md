@@ -54,15 +54,23 @@ IMPORTGENIUS_PRODUCTION_DB_PASSWORD="replace#this-password"
 | `IMPORTYETI_USER_AGENT` | `import-data-local/1.0` | ImportYeti 请求标识，可按部署填写 |
 | `IMPORTYETI_STORE_RAW_HTML` | `0` | `1` 保存公开页原始 HTML，否则仅保存解析结果 |
 
-## 生产任务控制令牌
+## 客户资料读取令牌
 
-生产 API 启动时会自动读取本目录 `.prod.importgenius` 中的 `TASK_CONTROL_TOKEN`。填写一个足够长的随机令牌，生产页面操作确认时输入相同值；本地环境不要求令牌。
+任务执行、终止和定时器启停不需要令牌。`TASK_CONTROL_TOKEN` 仅用于可选的 Robot 客户明细读取保护；本项目默认关闭读取令牌要求。
+
+客户开发明细的读取方式也从 `.prod.importgenius` 配置：
+
+```dotenv
+IMPORTGENIUS_ROBOT_READ_REQUIRE_TOKEN=false
+```
+
+设为 `false` 时，客户开发“进度与名单”页面进入后直接由后端查询数据库，页面无需填写读取令牌。配置中不返回令牌或数据库口令给浏览器。设为 `true`（缺省值）时，生产 Robot 客户明细读取需要 `TASK_CONTROL_TOKEN`；任务的启动、终止、重试、继续、初始化、核对和定时器启停均不校验此令牌。环境变量中的同名读取选项优先于文件。
 
 ```dotenv
 TASK_CONTROL_TOKEN="replace-with-a-long-random-token"
 ```
 
-此启动加载只允许 `TASK_CONTROL_TOKEN` 一个键；不会读取 `.prod.importyeti` 中的令牌，不会把数据库配置键批量写入进程环境，也不允许文件改变 `TASK_ENV` / `NODE_ENV`。已经显式设置的进程环境变量优先于文件，显式空值也会覆盖文件值。若当前终端之前 `export` 过令牌，可取消覆盖并重启生产 API：
+此启动加载只允许 Robot 明细读取令牌 `TASK_CONTROL_TOKEN` 一个键；不会读取 `.prod.importyeti` 中的值，不会把数据库配置键批量写入进程环境，也不允许文件改变 `TASK_ENV` / `NODE_ENV`。非空进程环境值优先；未设置或空值时使用 `.prod.importgenius` 中的值。若不再需要读取令牌，可清除进程变量和配置文件中的该值；`IMPORTGENIUS_ROBOT_READ_REQUIRE_TOKEN=false` 时不需要此令牌：
 
 ```bash
 unset TASK_CONTROL_TOKEN
@@ -78,7 +86,7 @@ npm run server
 npm run server:dev
 
 # 生产 API，脚本设置 TASK_ENV=production、NODE_ENV=production
-# TASK_CONTROL_TOKEN 从 config/.prod.importgenius 自动加载
+# Robot 客户明细读取令牌（可选）从 config/.prod.importgenius 自动加载
 npm run server
 
 # 同时启动 React 开发服务器与本地环境 API
@@ -91,6 +99,6 @@ npm run start:all:prod
 npm run importyeti:production -- status
 ```
 
-任务接口仅检查 `Origin` 请求头是否存在且格式有效，不再比对来源域名、协议和端口，也不依赖代理转发的来源信息。生产写操作继续校验任务控制令牌和二次确认；`TASK_ALLOW_LOCAL_DEV_ORIGIN` 不再参与任务接口校验。
+任务接口检查 `Origin` 请求头是否存在且格式有效，不比对来源域名、协议和端口，也不依赖代理转发的来源信息。任务写操作不校验控制令牌；页面仍保留生产操作确认。`TASK_ALLOW_LOCAL_DEV_ORIGIN` 不参与任务接口校验。
 
 生产 API 保持单实例：启动后自动启用 ImportGenius 周日 00:00（Asia/Shanghai）采集，并加载 ImportYeti 每 4 天全流程计划（首次默认启用，本地默认关闭）。ImportYeti 启停状态与执行时间保存在 `logs/tasks/schedulers/importyeti-every-four-days-<环境>.json`，部署升级需保留该目录，避免重置周期。两个计划在任务页分别启停；完整流程与首次触发规则见根目录 README 的“采集定时任务”。任务日志仍保存到项目根目录 `logs/tasks/`，旧 `logs/scheduler/` 历史仍可查询及清理。

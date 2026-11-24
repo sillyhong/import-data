@@ -16,7 +16,7 @@ Commands:
   seed --file <path>                    Read profile URLs from a text/CSV file
   crawl [options]                       Crawl public profiles and discover linked entities
   full-sync [options]                   Initialize tables, refresh due profiles, crawl and report status
-  enrich-importinfo <profile-url>       Fill matched shipment details from a public ImportInfo profile
+  enrich-importinfo [profile-url]       Enrich one ImportInfo profile, or find matching profiles in a batch
   status                                Show queue and storage counts
   export [--out <path>]                 Export shipments as CSV
 
@@ -28,12 +28,18 @@ Crawl options:
   --retry-blocked     Retry targets previously blocked by robots/HTTP/challenge
   --no-retry-failed   full-sync only: leave previously failed targets untouched
 
+ImportInfo batch options (omit profile-url):
+  --max-targets <n>   Maximum local entities in this run, 1..1000 (default: 100)
+  --delay-ms <n>      Interval between directory/profile requests, 2000..60000 (default: 3000)
+  --retry-failed      Also retry ordinary failures saved by earlier batches
+
 Examples:
   npm run importyeti:init
   npm run importyeti -- seed https://www.importyeti.com/company/wal-mart
   npm run importyeti -- seed --file targets.csv
   npm run importyeti:crawl -- --max-targets 100 --max-depth 1
   npm run importyeti:production -- full-sync --max-targets 100 --max-depth 2
+  npm run importyeti:enrich-importinfo -- --max-targets 100 --delay-ms 3000
   npm run importyeti:enrich-importinfo -- https://www.importinfo.com/gemtek-vietnam-corporation-limited
   npm run importyeti:export -- --out exports/importyeti.csv
   npm run importyeti:production -- status
@@ -41,7 +47,8 @@ Examples:
 TASK_ENV=local uses config/.env.importyeti; TASK_ENV=production uses config/.prod.importyeti.
 Set TASK_ENV explicitly when running node importyeti/cli.js directly. The npm commands select their environment.
 MySQL and crawler options are read from the selected config file or matching environment variables.
-Only public /company/ and /supplier/ profiles are fetched.
+ImportYeti collects public /company/ and /supplier/ profiles.
+ImportInfo enrichment uses public company directory/profile pages.
 The collector checks robots.txt and pauses on HTTP 403/429 or an anti-bot challenge.`);
 }
 
@@ -56,6 +63,40 @@ function integerOption(args, name, fallback, minimum) {
     throw new Error(`${name} must be an integer greater than or equal to ${minimum}.`);
   }
   return value;
+}
+
+function parseImportInfoArgs(args) {
+  const options = { maxTargets: 100, delayMs: 3000, retryFailed: false };
+  const profileUrls = [];
+  const numericOptions = {
+    '--max-targets': { key: 'maxTargets', minimum: 1, maximum: 1000 },
+    '--delay-ms': { key: 'delayMs', minimum: 2000, maximum: 60000 },
+  };
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index];
+    if (argument === '--retry-failed') {
+      options.retryFailed = true;
+      continue;
+    }
+    const numericOption = Object.prototype.hasOwnProperty.call(numericOptions, argument) ? numericOptions[argument] : null;
+    if (numericOption) {
+      const rawValue = args[index + 1];
+      if (rawValue === undefined || rawValue.startsWith('--')) {
+        throw new Error(`Provide an integer after ${argument}.`);
+      }
+      const value = Number(rawValue);
+      if (!Number.isSafeInteger(value) || value < numericOption.minimum || value > numericOption.maximum) {
+        throw new Error(`${argument} must be an integer from ${numericOption.minimum} to ${numericOption.maximum}.`);
+      }
+      options[numericOption.key] = value;
+      index += 1;
+      continue;
+    }
+    if (argument.startsWith('-')) throw new Error(`Unknown enrich-importinfo option: ${argument}`);
+    if (argument.trim()) profileUrls.push(argument.trim());
+  }
+  if (profileUrls.length > 1) throw new Error('Provide at most one ImportInfo company profile URL.');
+  return { options, profileUrl: profileUrls.length ? parseImportInfoProfileUrl(profileUrls[0]) : null };
 }
 
 async function main() {
@@ -107,9 +148,13 @@ async function main() {
     return;
   }
   if (command === 'enrich-importinfo') {
-    const profileUrl = args.find(value => !value.startsWith('--'));
-    if (!profileUrl) throw new Error('Provide a public ImportInfo company profile URL.');
-    await enrichFromImportInfo(parseImportInfoProfileUrl(profileUrl));
+    const { profileUrl, options } = parseImportInfoArgs(args);
+    if (profileUrl) {
+      await enrichFromImportInfo(profileUrl);
+    } else {
+      const { enrichBatchFromImportInfo } = require('./enrichment/batchImportInfo');
+      await enrichBatchFromImportInfo(options);
+    }
     return;
   }
   if (command === 'status') return showStatus();

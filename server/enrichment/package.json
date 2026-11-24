@@ -1,0 +1,22 @@
+{
+  "name": "import-data-lead-enrichment",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Standalone deterministic company and contact enrichment worker",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=20.18.1"
+  },
+  "scripts": {
+    "start": "node cli.js worker",
+    "test": "node --test *.test.js",
+    "doctor": "node cli.js doctor"
+  },
+  "dependencies": {
+    "axios": "1.21.0",
+    "cheerio": "1.2.0",
+    "mysql2": "3.24.6",
+    "playwright-core": "1.64.1",
+    "psl": "1.15.0"
+  }
+}

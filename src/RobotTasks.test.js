@@ -268,3 +268,19 @@ test('analysis distinguishes legacy snapshot counts and planned capabilities and
   expect(screen.getByRole('heading', { name: '用有效线索与回复衡量开发质量' })).toBeInTheDocument();
   expect(runTask).not.toHaveBeenCalled();
 });
+
+test('progress mounts only on its tab and leaving it removes private customer detail', async () => {
+  const progressApi = require('./API/robot');
+  const summarySpy = jest.spyOn(progressApi, 'getRobotSummary').mockResolvedValue({ ready: true, scenarios: [], runs: [] });
+  try {
+    renderPage(); await ready();
+    expect(summarySpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('tab', { name: '进度与名单' }));
+    expect(await screen.findByRole('region', { name: '客户开发进度与名单' })).toBeInTheDocument();
+    await waitFor(() => expect(summarySpy).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('heading', { name: facebook.name })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: '任务执行' }));
+    expect(screen.queryByRole('region', { name: '客户开发进度与名单' })).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: facebook.name })).toBeInTheDocument();
+  } finally { summarySpy.mockRestore(); }
+});
