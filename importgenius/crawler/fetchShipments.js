@@ -1,9 +1,11 @@
 const fs = require('fs/promises');
 const path = require('path');
 const dayjs = require('dayjs');
+const cheerio = require('cheerio');
 const { delay } = require('./retry');
 const { writeJsonAtomically, readJsonArray } = require('./io');
 const { parseNuxtPage: parsePageData, PAGE_ERROR_CODES, isPageAccessError } = require('./pageData');
+const { parseAstroShipments } = require('./astroData');
 const { createRequestSession, requestPage } = require('./pageRequest');
 const { openBatch, pagePath, setPageStage } = require('../storage/batches');
 
@@ -79,7 +81,13 @@ async function fetchProfileShipments(country, item, options = {}) {
     retry: options.retry,
     requestSession: options.requestSession,
   });
-  const nuxtData = parseNuxtPage(response.data, response);
+  let nuxtData;
+  try {
+    nuxtData = parseNuxtPage(response.data, response);
+  } catch (error) {
+    if (error.code !== PAGE_ERROR_CODES.MISSING || country !== 'usa' || !cheerio.load(response.data)('astro-island').length) throw error;
+    return normalizeShipments(parseAstroShipments(response.data, url));
+  }
   let shipments = nuxtData?.state?.profile?.shipments?.[0]?.shipments;
   if (!Array.isArray(shipments)) {
     throw Object.assign(new Error(`详情页返回的 shipments 格式异常：${item.url}`), {

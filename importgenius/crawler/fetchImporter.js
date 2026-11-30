@@ -1,8 +1,10 @@
 const dayjs = require('dayjs');
 const path = require('path');
+const cheerio = require('cheerio');
 const { delay } = require('./retry');
 const { writeJsonAtomically, readJsonArray } = require('./io');
-const { parseNuxtPage } = require('./pageData');
+const { parseNuxtPage, PAGE_ERROR_CODES } = require('./pageData');
+const { parseAstroImporters } = require('./astroData');
 const { createRequestSession, requestPage } = require('./pageRequest');
 const { createBatch, openBatch, pagePath, setPageStage } = require('../storage/batches');
 
@@ -86,9 +88,15 @@ async function scrapePage(country, pageNumber, options = {}) {
       retry: options.retry,
       requestSession: options.requestSession,
     });
-    const nuxtData = extractNuxtData(response.data, response);
-    const countryKey = countryMap[country] || country;
-    const items = nuxtData?.state?.tradebase?.traders?.[countryKey]?.importers?.[pageNumber];
+    let items;
+    try {
+      const nuxtData = extractNuxtData(response.data, response);
+      const countryKey = countryMap[country] || country;
+      items = nuxtData?.state?.tradebase?.traders?.[countryKey]?.importers?.[pageNumber];
+    } catch (error) {
+      if (error.code !== PAGE_ERROR_CODES.MISSING || country !== 'usa' || !cheerio.load(response.data)('#latest-importers').length) throw error;
+      items = parseAstroImporters(response.data);
+    }
     const normalized = normalizeImporterItems(items);
     const filePath = pagePath(batch, pageNumber);
     await writeJsonAtomically(filePath, normalized, { exclusive: true });
