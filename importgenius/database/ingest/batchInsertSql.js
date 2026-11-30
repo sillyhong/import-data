@@ -54,7 +54,13 @@ function mergeShipmentRaw(item, existingRaw) {
     const key = shipmentKey(shipment);
     if (indices.has(key)) {
       const index = indices.get(key);
-      const merged = mergePresent(mergedShipments[index], shipment);
+      const previous = mergedShipments[index];
+      // Public preview descriptions may be abbreviated. Never replace an
+      // already collected description with one whose completeness is unknown.
+      const incoming = shipment.sourceCoverage === 'public-preview' &&
+        (Array.isArray(previous.ProductDescription) ? previous.ProductDescription.length : previous.ProductDescription)
+        ? { ...shipment, ProductDescription: previous.ProductDescription } : shipment;
+      const merged = mergePresent(previous, incoming);
       if (stableJson(merged) !== stableJson(mergedShipments[index])) {
         mergedShipments[index] = merged;
         revised = true;

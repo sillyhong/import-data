@@ -28,10 +28,14 @@ async function fixture(t, options = {}) {
   let transaction;
   const connection = {
     async query(sql, urls) {
-      assert.match(sql, /^SELECT url, raw FROM importgenius/);
+      if (sql.startsWith('SELECT CAST(id AS CHAR) AS id')) return [[]];
+      assert.match(sql, /^SELECT url, raw, totalShipments, mostRecentDate FROM importgenius/);
       return [[...state.records.values()].filter(record => urls.includes(record.url))];
     },
     async execute(sql, params) {
+      if (sql.startsWith("SELECT CONCAT('ig-ingest:'")) return [[{ lockName: 'ig-ingest:test' }]];
+      if (sql.startsWith('SELECT GET_LOCK')) return [[{ acquired: 1 }]];
+      if (sql.startsWith('SELECT RELEASE_LOCK')) return [[{ released: 1 }]];
       if (sql.includes('INFORMATION_SCHEMA.TABLES')) return [[]];
       if (sql.startsWith('INSERT INTO importgenius ')) {
         for (let offset = 0; offset < params.length; offset += 7) {
@@ -62,6 +66,17 @@ async function fixture(t, options = {}) {
     state.requests.push(url);
     const parsed = new URL(url);
     const match = parsed.pathname.match(/\/(?:([a-z]+)\/)?tradebase\/(?:browse\/)?importer\/latest\/(\d+)$/);
+    if (options.astro) {
+      let data;
+      if (match) {
+        data = '<section id="latest-importers"><article class="card"><h3 class="company-name"><a href="/importers/example">Example</a></h3><div class="company-location">Address</div><div class="company-latest-shipment"><div class="shipment-value">2026年11月7日</div></div><div class="company-stats-total-shipments"><div class="company-stats-value">1</div></div></article></section>';
+      } else {
+        const props = { profileId: [0, 'example'], totalShipments: [0, 1], shipments: [1, [[0, { entryId: [0, 42], billOfLading: [0, 'BOL42'], product: [0, 'Glass'], arrivalDate: [0, '2026-11-07'] }]]] };
+        const serialized = JSON.stringify(props).replace(/"/g, '&quot;');
+        data = `<astro-island opts='{ "name": "CompanyProfileCard" }' props="${serialized}"></astro-island><section id="shipments"><table><tbody><tr><td>1</td><td>BOL42</td><td>Glass</td><td>Vendor</td><td>2026年11月7日</td><td>China</td><td>100</td><td>10 CTN</td></tr></tbody></table></section>`;
+      }
+      return { status: 200, data, headers: { 'content-type': 'text/html' }, config: { url } };
+    }
     let payload;
     if (match) {
       const country = match[1] || 'usa';
@@ -87,6 +102,18 @@ async function fixture(t, options = {}) {
   return { state, dataRoot, runOptions: { countries: ['usa'], pages: [1], dataRoot,
     requestOptions: { batchDelayMs: 0, pageDelayMs: 0, retry: { maxAttempts: 1 } } } };
 }
+
+test('new Astro list and publicly displayed shipment flow into a checkpoint and database transaction', async t => {
+  const { state, dataRoot, runOptions } = await fixture(t, { astro: true });
+  const result = await runFullSync({ ...runOptions, batchId: '20261026/103025-aaaaaaaa', batchMode: 'new' });
+  const batch = await openBatch('usa', result.batchId, { dataRoot });
+  const records = JSON.parse(await fs.readFile(pagePath(batch, 1), 'utf8'));
+  assert.equal(records[0].shipments[0].BillOfLading, 'BOL42');
+  assert.deepEqual(records[0].shipments[0].ProductDescription, ['Glass']);
+  assert.equal(batch.manifest.pageStates[1].import.status, 'success');
+  assert.equal(state.commits, 1);
+  assert.equal(state.records.size, 1);
+});
 
 test('new same-day collections retain old snapshots and fetch new shipments for the same company', async t => {
   const { state, dataRoot, runOptions } = await fixture(t);
