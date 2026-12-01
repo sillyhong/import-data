@@ -163,9 +163,11 @@ async function getImportgenius(ctx) {
       }
     }
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-    const searchJoin = useFullTextSearch ? 'INNER JOIN importgenius_search igs ON igs.importgenius_id = i.id' : '';
+    const fromClause = useFullTextSearch
+      ? 'importgenius_search igs STRAIGHT_JOIN importgenius i ON igs.importgenius_id = i.id'
+      : 'importgenius i';
     const [countRows] = await pool.execute(
-      `SELECT COUNT(*) AS total FROM importgenius i ${searchJoin} ${filterWhere}`,
+      `SELECT COUNT(*) AS total FROM ${fromClause} ${filterWhere}`,
       filterParams
     );
     const total = Number(countRows[0]?.total || 0);
@@ -175,7 +177,7 @@ async function getImportgenius(ctx) {
     const paginationSql = cursor ? `LIMIT ${pageSize + 1}` : `LIMIT ${pageSize + 1} OFFSET ${offset}`;
     const [rows] = await pool.execute(
       `SELECT CAST(i.id AS CHAR) AS id, i.mostRecentDate, ${creationTimeAvailable ? 'i.createdAt' : 'NULL AS createdAt'}, i.company, i.contactInfo, i.totalShipments, i.url, i.country, i.isTarget, i.raw
-       FROM importgenius i ${searchJoin} ${where}
+       FROM ${fromClause} ${where}
        ORDER BY i.mostRecentDate DESC, i.id DESC
        ${paginationSql}`,
       params
