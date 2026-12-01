@@ -39,3 +39,29 @@ with tempfile.TemporaryDirectory(prefix='import-data-merge-test.') as d:
  assert run(['git','rev-parse','HEAD'],prod).stdout.strip()==before
  assert not run(['git','status','--porcelain'],other).stdout.strip()
  print('MERGE CONFLICT: stopped safely')
+
+# Exercise the real reviewed migration handoff when its local Git objects are
+# available. Production can advance after the original Node 24 hotfix; its
+# newer committed changes must also remain ancestors of the release.
+repository=SCRIPT.parents[1]
+handoff='564af994662f9141da836143b7be16a0366fe970'
+if run(['git','cat-file','-e',handoff+'^{commit}'],cwd=repository,check=False).returncode==0:
+ with tempfile.TemporaryDirectory(prefix='import-data-handoff-test.') as d:
+  root=Path(d);prod=root/'production';checkout=root/'checkout'
+  run(['git','clone','-q','--shared','--no-checkout',str(repository),str(prod)])
+  run(['git','checkout','--detach','-q',handoff+'^2'],prod)
+  run(['git','config','user.name','Fixture'],prod);run(['git','config','user.email','fixture@example.invalid'],prod)
+  run(['git','-c','core.hooksPath=/dev/null','cherry-pick','6642caa58d60d774331814fb3301ba953b770067'],prod)
+  prod_head=commit(prod,'production-descendant-fixture.txt','keep production commit\n','production descendant')
+  run(['git','clone','-q','--shared','--no-checkout',str(repository),str(checkout)])
+  run(['git','checkout','--detach','-q','6642caa58d60d774331814fb3301ba953b770067'],checkout)
+  target=run(['git','rev-parse','HEAD'],checkout).stdout.strip()
+  result=run(['bash',str(SCRIPT),str(checkout),str(prod)],check=False)
+  assert result.returncode==0,result.stdout
+  merged=run(['git','rev-parse','HEAD'],checkout).stdout.strip()
+  run(['git','merge-base','--is-ancestor',prod_head,merged],checkout)
+  run(['git','merge-base','--is-ancestor',target,merged],checkout)
+  assert (checkout/'production-descendant-fixture.txt').read_text()=='keep production commit\n'
+  print('NODE 24 HANDOFF WITH LATER PRODUCTION COMMIT: preserved')
+else:
+ print('NODE 24 HANDOFF TEST: skipped; local migration object unavailable')
