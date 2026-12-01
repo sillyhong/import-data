@@ -78,10 +78,10 @@ function AppLayout() {
 
   const navigationContent = (
     <div className="workspace-sidebar-content" id="workspace-navigation">
-        <Link className="workspace-brand" to="/app" aria-label="Import Desk 首页" onClick={() => setMobileOpen(false)}>
+        <Link className="workspace-brand" to="/app" aria-label="Import Data 首页" onClick={() => setMobileOpen(false)}>
           <span className="workspace-brand-mark"><AppstoreOutlined /></span>
           <span className="workspace-brand-copy">
-            <strong>Import Desk</strong>
+            <strong>Import Data</strong>
             <Text>TRADE INTELLIGENCE</Text>
           </span>
         </Link>
@@ -135,7 +135,7 @@ function AppLayout() {
             aria-expanded={mobileOpen}
             onClick={() => setMobileOpen(true)}
           />
-          <span className="workspace-mobile-brand">Import Desk</span>
+          <span className="workspace-mobile-brand">Import Data</span>
           <span className="workspace-mobile-caption">数据工作台</span>
         </header>}
         <Content className="workspace-content">
