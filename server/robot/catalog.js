@@ -1,6 +1,10 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { TOOLS } = require('../../my-robot/tools');
+// The customer-development bundle can be absent from a committed checkout.
+// Keep the API and existing import tasks available, while marking robot tasks
+// unavailable instead of implicitly publishing an untracked local directory.
+const toolsFile = path.resolve(__dirname, '../../my-robot/tools.js');
+const TOOLS = fs.existsSync(toolsFile) ? require(toolsFile).TOOLS : {};
 
 const DEFAULT_ROOT = path.resolve(__dirname, '../../my-robot');
 const COMMON = {

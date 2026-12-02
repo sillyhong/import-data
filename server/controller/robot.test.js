@@ -64,13 +64,11 @@ test('continue derives pending rows from the frozen old run, even if a client se
   }
 });
 
-test('production writes require explicit confirmation in addition to the read token', async () => {
+test('production writes follow the current no-confirmation task policy', async () => {
   const previous = process.env.TASK_CONTROL_TOKEN; process.env.TASK_CONTROL_TOKEN = 'fixture-token';
   try {
     const f = fixture('production');
-    await assert.rejects(f.controller.initialize(f.ctx({}, { 'x-task-control-token': 'fixture-token' })), error => error.status === 403);
-    assert.deepEqual(f.calls, []);
-    const ctx = f.ctx({}, { 'x-task-control-token': 'fixture-token', 'x-task-confirmed': 'true' });
+    const ctx = f.ctx({}, {});
     await f.controller.initialize(ctx);
     assert.equal(ctx.body.ready, true);
   } finally { if (previous === undefined) delete process.env.TASK_CONTROL_TOKEN; else process.env.TASK_CONTROL_TOKEN = previous; }

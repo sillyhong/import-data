@@ -232,3 +232,5 @@ npm run importyeti:production -- enrich-importinfo --max-targets 100 --retry-fai
 采集器遵守各来源的 `robots.txt`，请求间隔至少 2 秒；ImportYeti 采集只访问 `/company/<slug>` 和 `/supplier/<slug>` 公开 profile，不调用被 robots 禁止的搜索路径。出现 401、403、429 或反爬挑战时会停止，不会尝试绕过。免费公开页只提供有限的提单和字段；未公开的字段不会推测。可在当前环境对应的 ImportYeti 配置文件中设置 `IMPORTYETI_STORE_RAW_HTML=1` 保存 ImportYeti 页面快照原文，默认只保存解析结果。
 
 修复访问限制或确认目标可访问后，可用 `npm run importyeti:crawl -- --retry-blocked` 重新尝试被阻止的目标；普通解析/网络失败目标可用 `--retry-failed` 重试。
+
+客户开发模块依赖项目内的 `my-robot` 目录。若部署版本没有包含该目录，Import Data 的采集与查询仍可启动；客户开发任务会明确显示不可用，相关进度接口返回 503。未提交的本地客户开发代码不会被自动纳入发布。
