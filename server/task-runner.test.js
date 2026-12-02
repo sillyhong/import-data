@@ -105,6 +105,22 @@ function harness(t, { acquireGate, acquireStarted, releaseGate, spawnError, batc
   return { runner, children, connections, timers, spawn, schedule, openBatch };
 }
 
+test('batch deletion holds the task slot and ImportGenius database lock until finished', async t => {
+  const gate = deferred();
+  const { runner, connections } = harness(t);
+  const remove = t.mock.method(batchStorage, 'deleteBatch', async () => { await gate.promise; return { batchId: '20261026/103025-a7f30001' }; });
+  const pending = runner.deleteImportGeniusBatch('usa', '20261026/103025-a7f30001');
+  await flush();
+  assert.equal(remove.mock.callCount(), 1);
+  assert.ok(connections[0].queries.some(sql => sql.includes('GET_LOCK')));
+  await assert.rejects(runner.runTask(TASK), error => error.status === 409);
+  await assert.rejects(runner.deleteImportGeniusBatch('usa', '20261026/103025-a7f30001'), error => error.status === 409);
+  gate.resolve();
+  await pending;
+  assert.ok(connections[0].queries.some(sql => sql.includes('RELEASE_LOCK')));
+  assert.equal(connections[0].releaseCount, 1);
+});
+
 test('manual stop holds the active slot and database lock until the child closes and lock release finishes', async t => {
   const releaseGate = deferred();
   const { runner, children, connections } = harness(t, { releaseGate });

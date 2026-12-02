@@ -1,13 +1,14 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import TaskRunner from './TaskRunner';
-import { getImportGeniusBatches, getTaskCatalog, getTaskRun, runTask, stopTask } from './API/tasks';
+import { deleteImportGeniusBatch, getImportGeniusBatches, getTaskCatalog, getTaskRun, runTask, stopTask } from './API/tasks';
 
 const mockMessages = { success: jest.fn(), error: jest.fn() };
 
 jest.mock('./API/tasks', () => ({
   getTaskCatalog: jest.fn(),
   getImportGeniusBatches: jest.fn(),
+  deleteImportGeniusBatch: jest.fn(),
   getTaskRun: jest.fn(),
   runTask: jest.fn(),
   stopTask: jest.fn(),
@@ -90,6 +91,37 @@ test('every card has a stop button, enabled only for its current running instanc
   expect(within(card('补充 shipment 明细')).getByRole('button', { name: /终止任务/ })).toBeEnabled();
   expect(within(card('抓取 importer 列表')).getByRole('button', { name: /终止任务/ })).toBeDisabled();
   expect(within(card('补充 shipment 明细')).getByRole('button', { name: /执行任务/ })).toBeDisabled();
+});
+
+test('viewing a task log selects that run and scrolls to the log section', async () => {
+  const scrollIntoView = jest.fn();
+  const original = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = scrollIntoView;
+  try {
+    getTaskCatalog.mockResolvedValue(catalog());
+    render(<TaskRunner />);
+    await screen.findByText('补充 shipment 明细', { selector: '.task-card-title' });
+    fireEvent.click(within(card('补充 shipment 明细')).getByRole('button', { name: '查看运行日志' }));
+    expect(screen.getByText(`运行 ID：${activeRun.runId}`)).toBeInTheDocument();
+    expect(scrollIntoView).toHaveBeenCalledWith({ behavior: 'smooth', block: 'start' });
+  } finally {
+    HTMLElement.prototype.scrollIntoView = original;
+  }
+});
+
+test('deleting a selected batch requires confirmation and refreshes the list', async () => {
+  getTaskCatalog.mockResolvedValue(readyCatalog());
+  deleteImportGeniusBatch.mockResolvedValue({});
+  render(<TaskRunner />);
+  const button = await screen.findByRole('button', { name: '删除选中批次' });
+  fireEvent.click(button);
+  expect(deleteImportGeniusBatch).not.toHaveBeenCalled();
+  const dialog = await screen.findByRole('dialog', { name: '确认删除采集批次' });
+  expect(within(dialog).getByText(/无法恢复/)).toBeInTheDocument();
+  getImportGeniusBatches.mockResolvedValue({ batches: [] });
+  fireEvent.click(within(dialog).getByRole('button', { name: '确认删除' }));
+  await waitFor(() => expect(deleteImportGeniusBatch).toHaveBeenCalledWith('usa', pendingBatch.batchId));
+  await waitFor(() => expect(screen.queryByRole('button', { name: '删除选中批次' })).not.toBeInTheDocument());
 });
 
 test('stop sends the exact run once, polls stopping through to stopped, and preserves its logs', async () => {

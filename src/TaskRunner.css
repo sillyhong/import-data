@@ -9,6 +9,10 @@
   margin-bottom: 16px;
 }
 
+.task-log-anchor {
+  scroll-margin-top: 16px;
+}
+
 .task-environment-card,
 .scheduler-card,
 .task-parameters-card,

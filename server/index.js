@@ -54,6 +54,7 @@ router.get('/getImportyeti/shipments', importYetiController.getImportYetiShipmen
 router.get('/getImportyeti/entities', importYetiController.getImportYetiEntities)
 router.get('/tasks', taskController.getTasks)
 router.get('/tasks/importgenius/batches', taskController.getImportGeniusBatches)
+router.post('/tasks/importgenius/batches/delete', taskController.deleteImportGeniusBatch)
 router.post('/tasks/:taskId/run', taskController.runTask)
 router.get('/tasks/:taskId/runs/:runId', taskController.getTaskRun)
 router.post('/tasks/:taskId/runs/:runId/stop', taskController.stopTask)

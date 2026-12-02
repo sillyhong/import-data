@@ -3,7 +3,7 @@ import { Alert, Button, Card, Checkbox, Col, Divider, Input, InputNumber, Modal,
 import { ClockCircleOutlined, DatabaseOutlined, FileTextOutlined, InfoCircleOutlined, ReloadOutlined, SearchOutlined, StopOutlined, TeamOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { Link } from 'react-router-dom';
 import PageHeading from './PageHeading';
-import { getImportGeniusBatches, getTaskCatalog, getTaskRun, runTask, stopTask, updateTaskScheduler } from './API/tasks';
+import { deleteImportGeniusBatch, getImportGeniusBatches, getTaskCatalog, getTaskRun, runTask, stopTask, updateTaskScheduler } from './API/tasks';
 import './TaskRunner.css';
 
 const { Text, Paragraph } = Typography;
@@ -157,6 +157,9 @@ function TaskRunner() {
   const [batchesError, setBatchesError] = useState('');
   const [batchCatalogReady, setBatchCatalogReady] = useState(false);
   const [pendingCreatedBatch, setPendingCreatedBatch] = useState(null);
+  const [deleteBatchTarget, setDeleteBatchTarget] = useState(null);
+  const [deletingBatch, setDeletingBatch] = useState(false);
+  const deleteBatchInFlight = useRef(false);
   const batchRequestRef = useRef(0);
   const selectedBatchRef = useRef('');
   const preferredBatchRef = useRef(null);
@@ -174,6 +177,7 @@ function TaskRunner() {
   const [taskLogRetentionDays, setTaskLogRetentionDays] = useState(30);
   const [inspectedTaskId, setInspectedTaskId] = useState('');
   const [inspectedRun, setInspectedRun] = useState(null);
+  const logSectionRef = useRef(null);
   const [pendingAction, setPendingAction] = useState(null);
   const [productionConfirmed, setProductionConfirmed] = useState(false);
   const [activeSection, setActiveSection] = useState('importgenius');
@@ -301,6 +305,26 @@ function TaskRunner() {
   const isProduction = environment === 'production';
   const environmentText = environment === 'local' ? '本地环境' : environment === 'production' ? '生产环境' : '环境未配置';
   const running = Boolean(catalog?.activeRunId);
+
+  const confirmDeleteBatch = async () => {
+    if (!deleteBatchTarget || deleteBatchInFlight.current) return;
+    deleteBatchInFlight.current = true;
+    setDeletingBatch(true);
+    try {
+      await deleteImportGeniusBatch(deleteBatchTarget.country, deleteBatchTarget.batchId);
+      preferredBatchRef.current = null;
+      setPendingCreatedBatch(null);
+      selectBatch(null);
+      setDeleteBatchTarget(null);
+      messageApi.success('采集批次已删除。');
+      await loadBatches();
+    } catch (error) {
+      messageApi.error(error.message || '删除批次失败。');
+    } finally {
+      deleteBatchInFlight.current = false;
+      setDeletingBatch(false);
+    }
+  };
 
   const executeAction = async action => {
     if (action.type === 'stop') {
@@ -510,7 +534,7 @@ function TaskRunner() {
                 </Button>
                 {isLogCleanup && <Button><Link to="/app/task-logs">查看历史日志</Link></Button>}
                 {run?.logId && <Button><Link to={`/app/task-logs?logId=${encodeURIComponent(run.logId)}`}>历史详情</Link></Button>}
-                {run && <Button onClick={() => { setInspectedTaskId(task.id); setInspectedRun(run); }}>{isLogCleanup ? '查看清理日志' : '查看运行日志'}</Button>}
+                {run && <Button onClick={() => { setInspectedTaskId(task.id); setInspectedRun(run); logSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' }); }}>{isLogCleanup ? '查看清理日志' : '查看运行日志'}</Button>}
               </div>
             </Card>
           </Col>
@@ -554,7 +578,7 @@ function TaskRunner() {
             <Row gutter={[16, 14]} align="bottom">
               <Col xs={12} sm={12} xl={8}>
                 <Text className="task-field-label">国家 / 地区</Text>
-                <Select aria-label="国家 / 地区" size="large" value={taskCountry} onChange={changeCountry} options={COUNTRY_OPTIONS} />
+                <Select aria-label="国家 / 地区" size="large" value={taskCountry} onChange={changeCountry} disabled={Boolean(deleteBatchTarget)} options={COUNTRY_OPTIONS} />
               </Col>
               <Col xs={12} sm={12} xl={8}>
                 <Text className="task-field-label">页码 / 范围</Text>
@@ -579,6 +603,7 @@ function TaskRunner() {
                   aria-label="已有采集批次"
                   size="large"
                   loading={batchesLoading}
+                  disabled={Boolean(deleteBatchTarget)}
                   value={waitingForCreatedBatch ? undefined : selectedBatchId || undefined}
                   optionLabelProp="title"
                   onChange={id => { preferredBatchRef.current = null; setPendingCreatedBatch(null); selectBatch(batches.find(batch => batch.batchId === id), true); }}
@@ -595,6 +620,7 @@ function TaskRunner() {
                 <div className="task-batch-note">
                   <Text type="secondary">新建会按上海日期保存独立批次；续跑沿用原批次，跨日不换目录。补详情和入库始终使用选定批次。</Text>
                   {selectedBatch && <Text type="secondary">当前批次：{selectedBatch.batchId} · {batchProgress(selectedBatch)}</Text>}
+                  {selectedBatch && !selectedBatch.legacy && <Button danger size="small" disabled={running || batchesLoading || environment === 'unknown'} onClick={() => setDeleteBatchTarget({ country: taskCountry, batchId: selectedBatch.batchId })}>删除选中批次</Button>}
                   {waitingForCreatedBatch && <Text type="warning">本次新批次 {pendingCreatedBatch.batchId} 尚未生成可用快照，可能仍在预检或已提前失败，请查看运行日志。需要处理其他历史数据时，请从下拉明确选择已有批次。</Text>}
                   {selectedBatch?.pages.length > 20 && <Text type="secondary">本批次共有 {selectedBatch.pages.length} 页，请明确填写其中最多 20 页；不会自动截取。</Text>}
                   {batchPageError && <Text type="warning">{batchPageError} 新建采集仍使用填写的页码。</Text>}
@@ -784,6 +810,7 @@ function TaskRunner() {
         </Tabs.TabPane>
       </Tabs>
 
+      <div ref={logSectionRef} className="task-log-anchor">
       <Card className="task-log-card" bordered={false}>
         <div className="task-card-heading">
           <div><Text className="task-section-eyebrow">LATEST RUN</Text><div className="task-card-title">运行详情与日志</div></div>
@@ -812,6 +839,25 @@ function TaskRunner() {
           </>
         )}
       </Card>
+      </div>
+
+      <Modal
+        title="确认删除采集批次"
+        visible={Boolean(deleteBatchTarget)}
+        okText="确认删除"
+        cancelText="取消"
+        confirmLoading={deletingBatch}
+        okButtonProps={{ danger: true }}
+        cancelButtonProps={{ disabled: deletingBatch }}
+        closable={!deletingBatch}
+        maskClosable={!deletingBatch}
+        keyboard={!deletingBatch}
+        onCancel={() => { if (!deletingBatch) setDeleteBatchTarget(null); }}
+        onOk={confirmDeleteBatch}
+        destroyOnClose
+      >
+        <Alert type="warning" showIcon message={`删除 ${deleteBatchTarget?.country || ''} 的批次 ${deleteBatchTarget?.batchId || ''}？`} description="将永久删除该批次目录中的列表、详情和进度文件，无法恢复。已入库的数据及任务日志不会删除。" />
+      </Modal>
 
       <Modal
         title="生产环境操作确认"

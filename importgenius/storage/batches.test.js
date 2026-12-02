@@ -4,7 +4,7 @@ const fs = require('fs/promises');
 const os = require('os');
 const path = require('path');
 const {
-  createBatchId, validateBatchId, createBatch, openBatch, pagePath, setPageStage, listBatches,
+  createBatchId, validateBatchId, createBatch, openBatch, deleteBatch, pagePath, setPageStage, listBatches,
 } = require('./batches');
 
 const FIRST = '20261026/103025-a7f30001';
@@ -15,6 +15,20 @@ async function fixture(t) {
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   return { directory, dataRoot: path.join(directory, 'data'), environment: 'local' };
 }
+
+test('delete removes only the selected batch and rejects legacy, other environments and traversal', async t => {
+  const options = await fixture(t);
+  const first = await createBatch('usa', [1], { ...options, batchId: FIRST });
+  const second = await createBatch('usa', [1], { ...options, batchId: SECOND });
+  await fs.writeFile(pagePath(first, 1), '[]');
+  await assert.rejects(deleteBatch('usa', FIRST, { ...options, environment: 'production' }), { status: 409 });
+  await assert.rejects(deleteBatch('usa', 'legacy', options), { status: 400 });
+  await assert.rejects(deleteBatch('usa', '../other', options), { status: 400 });
+  await deleteBatch('usa', FIRST, options);
+  await assert.rejects(fs.stat(first.directory), { code: 'ENOENT' });
+  assert.equal((await fs.stat(second.directory)).isDirectory(), true);
+  await assert.rejects(deleteBatch('usa', FIRST, options), { status: 404 });
+});
 
 test('batch IDs use Shanghai date and unique same-second suffixes', () => {
   const date = new Date('2026-10-25T16:00:00Z');

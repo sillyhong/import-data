@@ -229,6 +229,14 @@ async function openBatch(countryValue, batchIdValue, options = {}) {
   return { batchId, country, pages, directory, legacy, manifest, dataRoot };
 }
 
+async function deleteBatch(country, batchId, options = {}) {
+  if (validateBatchId(batchId) === 'legacy') throw problem('历史未分批数据不能作为单个批次删除。', 400);
+  const context = await openBatch(country, batchId, options);
+  checkedContext(context);
+  await fs.rm(context.directory, { recursive: true, force: false });
+  return { country: context.country, batchId: context.batchId };
+}
+
 async function atomicManifest(context, manifest) {
   const directory = checkedContext(context);
   const target = path.join(directory, 'manifest.json');
@@ -317,4 +325,4 @@ async function listBatches(countryValue, options = {}) {
   return batches.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '') || b.batchId.localeCompare(a.batchId));
 }
 
-module.exports = { createBatchId, validateBatchId, createBatch, openBatch, pagePath, setPageStage, listBatches };
+module.exports = { createBatchId, validateBatchId, createBatch, openBatch, deleteBatch, pagePath, setPageStage, listBatches };

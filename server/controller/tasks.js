@@ -97,6 +97,16 @@ async function getImportGeniusBatches(ctx) {
   ctx.body = { batches: await listBatches(country, { environment: runner.getEnvironment() }) };
 }
 
+async function deleteImportGeniusBatch(ctx) {
+  validateWrite(ctx);
+  const body = ctx.request.body || {};
+  if (body.confirmed !== true) throw Object.assign(new Error('删除采集批次需要明确确认。'), { status: 400 });
+  const country = validateCountry(body.country);
+  const batchId = validateBatchId(body.batchId);
+  if (batchId === 'legacy') throw Object.assign(new Error('历史未分批数据不能作为单个批次删除。'), { status: 400 });
+  ctx.body = await runner.deleteImportGeniusBatch(country, batchId);
+}
+
 async function runTask(ctx) {
   if (['importyeti.status', 'database.inspect', 'robot.inspect', 'importgenius.hs-status'].includes(ctx.params.taskId)) {
     validateOrigin(ctx);
@@ -134,4 +144,4 @@ async function updateScheduler(ctx) {
   ctx.body = runner.setScheduler(action, schedulerId);
 }
 
-module.exports = { getTasks, getImportGeniusBatches, runTask, stopTask, getTaskRun, updateScheduler };
+module.exports = { getTasks, getImportGeniusBatches, deleteImportGeniusBatch, runTask, stopTask, getTaskRun, updateScheduler };
