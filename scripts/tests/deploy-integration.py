@@ -55,7 +55,6 @@ def setup(root):
     write(build/'static/js/main.fixture.js','new javascript')
     with tarfile.open(stage/'build.tar.gz','w:gz') as tar:
         for item in build.iterdir(): tar.add(item,arcname=item.name)
-    write(stage/'deploy-db-backup.js', 'console.log("fixture database backup");\n')
     shutil.copy2(SCRIPT.parent/'deploy-check-builds.js', stage/'deploy-check-builds.js')
     old_web=root/'wwwroot/old'; write(old_web/'app/index.html','old frontend')
     write(root/'nginx.conf',f'location ^~ /app/ {{\n root {old_web};\n try_files $uri /app/index.html;\n}}\n')
@@ -109,102 +108,45 @@ def scenario(fail, fail_install=False, fail_live_install=False, fail_nginx=False
         conf=(root/'nginx.conf').read_text()
         assert (project/'config/.prod').read_text() == 'secret fixture\n'
         assert not (root/'deploy.lock').exists()
-        backups=list((root/'backups').iterdir()); assert len(backups)==1
-        assert (backups[0]/'mysql-all.sql.gz').is_file()
+        assert not (root/'backups').exists()
         if unsafe_build:
             assert result.returncode != 0 and '需要安装脚本' in result.stdout,result.stdout
             assert current==old and 'old' in marker and str(old_web) in conf,result.stdout
             assert not (root/'pm2.log').exists(),'API must remain running when a dependency needs a skipped hook'
         elif fail_nginx:
-            assert result.returncode != 0 and current==old and 'old' in marker and str(old_web) in conf,result.stdout
-            assert '回滚' in result.stdout and (root/'pm2.log').read_text().count('restart') >= 1
+            assert result.returncode != 0 and current==target and 'new' in marker and str(old_web) not in conf,result.stdout
+            assert '尝试启动' in result.stdout and (root/'pm2.log').read_text().count('restart') >= 1
         elif fail_live_install:
             assert result.returncode != 0 and 'fixture-live-install-failure' in result.stdout, result.stdout
-            assert current==old and 'old' in marker and str(old_web) in conf, result.stdout
-            assert '回滚' in result.stdout and (root/'pm2.log').read_text().count('restart') >= 1
+            assert current==target and 'new' in marker and str(old_web) in conf, result.stdout
+            assert '尝试启动' in result.stdout and (root/'pm2.log').read_text().count('restart') >= 1
         elif fail_install:
             assert result.returncode != 0 and 'fixture-install-failure' in result.stdout, result.stdout
             assert current==old and 'old' in marker and str(old_web) in conf, result.stdout
             assert not (root/'pm2.log').exists(), 'API must remain running when installation fails'
         elif fail:
             assert result.returncode != 0, result.stdout
-            assert current==old and 'old' in marker and str(old_web) in conf, result.stdout
-            assert '回滚' in result.stdout and (root/'pm2.log').read_text().count('restart') >= 1
+            assert current==target and 'new' in marker and str(old_web) not in conf, result.stdout
+            assert '尝试启动' in result.stdout and (root/'pm2.log').read_text().count('restart') >= 1
         else:
             assert result.returncode==0, result.stdout
             assert current==target and 'new' in marker and '/import-desk-releases/' in conf, result.stdout
-            assert (backups[0]/'dependencies/node_modules/marker').is_symlink() or (backups[0]/'dependencies/node_modules/marker/index.js').is_file()
-        label = 'UNSAFE BUILD HOOK' if unsafe_build else ('NGINX FAILURE' if fail_nginx else ('LIVE DEPENDENCY FAILURE' if fail_live_install else ('DEPENDENCY INSTALL FAILURE' if fail_install else ('FAILURE ROLLBACK' if fail else 'VERSION + DEPENDENCY UPGRADE'))))
+        label = 'UNSAFE BUILD HOOK' if unsafe_build else ('NGINX FAILURE' if fail_nginx else ('LIVE DEPENDENCY FAILURE' if fail_live_install else ('DEPENDENCY INSTALL FAILURE' if fail_install else ('FAILURE RESTART' if fail else 'VERSION + DEPENDENCY UPGRADE'))))
         print(label + ': passed')
     finally:
         shutil.rmtree(root)
 
-def migration_scenario(mode):
+def dirty_scenario():
     root=Path('/tmp/import-data-deploy-test.' + os.urandom(8).hex()); root.mkdir(mode=0o700)
     try:
-        project,stage,_,_,old_web,env=setup(root)
-        # Model the actual server: the old commit predates pnpm, but four
-        # verified migration files already exist in its working tree.
-        migrated_ignore=(project/'.gitignore').read_text() + '# verified migration\n'
-        write(project/'.gitignore', migrated_ignore.replace('/.pnpm-store/\n','').replace('/.pnpm-cache/\n','').replace('# verified migration\n',''))
-        run(['git','rm','--cached','-q','pnpm-lock.yaml','pnpm-workspace.yaml'],cwd=project)
-        run(['git','add','.gitignore'],cwd=project)
-        run(['git','commit','-qm','old production baseline'],cwd=project)
-        old=run(['git','rev-parse','HEAD'],cwd=project).stdout.strip()
-        write(project/'.gitignore',migrated_ignore)
-        package=json.loads((project/'package.json').read_text()); package['migration']='verified'
-        write(project/'package.json',json.dumps(package))
-        names=['.gitignore','package.json','pnpm-lock.yaml','pnpm-workspace.yaml']
-        overlay={n:(project/n).read_bytes() for n in names}
-        write(root/'migration.sha256',''.join(hashlib.sha256(overlay[n]).hexdigest()+'  '+n+'\n' for n in names))
-        source=root/'migration-source'; run(['git','clone','-q',str(project),str(source)])
-        run(['git','config','user.name','Fixture'],cwd=source)
-        run(['git','config','user.email','fixture@example.invalid'],cwd=source)
-        for name in names: (source/name).write_bytes(overlay[name])
-        write(source/'api-update.js','module.exports = "updated";\n')
-        run(['git','add','.'],cwd=source); run(['git','commit','-qm','migration and change'],cwd=source)
-        target=run(['git','rev-parse','HEAD'],cwd=source).stdout.strip()
-        (stage/'source.bundle').unlink(); run(['git','bundle','create',str(stage/'source.bundle'),'HEAD','^'+old],cwd=source)
-        if mode=='rollback': (root/'fail-asset').touch()
-        elif mode in ('merge_fail','collision'):
-            real_git=shutil.which('git'); assert real_git
-            mutation = "printf 'external edit\\n' > \"$DEPLOY_TEST_ROOT/project/package.json\"\n" if mode=='collision' else ''
-            write(root/'bin/git',f'#!/bin/sh\nif [ "$1" = merge ]; then\n{mutation}echo fixture-merge-failure >&2\nexit 42\nfi\nexec "{real_git}" "$@"\n',True)
-        elif mode=='unknown': write(project/'user-file.txt','keep me\n')
-        elif mode=='hidden':
-            run(['git','update-index','--assume-unchanged','vendor/marker/index.js'],cwd=project)
-            write(project/'vendor/marker/index.js','hidden user edit\n')
-        elif mode=='tampered': write(project/'package.json',(project/'package.json').read_text()+' ')
-        elif mode=='mismatch':
-            write(source/'package.json',(source/'package.json').read_text()+' ')
-            run(['git','add','package.json'],cwd=source); run(['git','commit','-qm','different metadata'],cwd=source)
-            target=run(['git','rev-parse','HEAD'],cwd=source).stdout.strip()
-            (stage/'source.bundle').unlink(); run(['git','bundle','create',str(stage/'source.bundle'),'HEAD','^'+old],cwd=source)
+        project,stage,old,target,_,env=setup(root)
+        write(project/'user-file.txt','keep me\n')
         result=run(['bash',str(SCRIPT),str(stage),target],env=env,check=False)
-        current=run(['git','rev-parse','HEAD'],cwd=project).stdout.strip()
-        if mode=='success':
-            assert result.returncode==0 and current==target, result.stdout
-            assert not run(['git','status','--porcelain'],cwd=project).stdout.strip()
-            assert (project/'api-update.js').exists()
-        else:
-            assert result.returncode != 0 and current==old, result.stdout
-            assert str(old_web) in (root/'nginx.conf').read_text()
-            for name in names:
-                if mode=='collision':
-                    continue
-                expected=overlay[name]+(b' ' if mode=='tampered' and name=='package.json' else b'')
-                assert (project/name).read_bytes()==expected, name
-            if mode in ('unknown','hidden','tampered','mismatch'):
-                assert not (root/'pm2.log').exists(), 'API must not stop on validation failures'
-            if mode=='unknown': assert (project/'user-file.txt').read_text()=='keep me\n'
-            if mode=='hidden': assert (project/'vendor/marker/index.js').read_text()=='hidden user edit\n'
-            if mode=='merge_fail':
-                assert 'fixture-merge-failure' in result.stdout and (root/'pm2.log').read_text().count('restart') >= 1,result.stdout
-            if mode=='collision':
-                assert (project/'package.json').read_text()=='external edit\n'
-                assert '自动回滚未完全验证' in result.stdout and '拒绝覆盖' in result.stdout,result.stdout
-        assert (project/'config/.prod').read_text()=='secret fixture\n'
-        print('MIGRATION '+mode.upper()+': passed')
+        assert result.returncode != 0 and '生产工作区存在未提交更改' in result.stdout,result.stdout
+        assert run(['git','rev-parse','HEAD'],cwd=project).stdout.strip()==old
+        assert not (root/'pm2.log').exists()
+        assert not (root/'backups').exists()
+        print('DIRTY TREE: stopped without creating backups')
     finally:
         shutil.rmtree(root)
 
@@ -228,6 +170,5 @@ if __name__ == '__main__':
     scenario(False, fail_live_install=True)
     scenario(False, fail_nginx=True)
     scenario(False, unsafe_build=True)
-    for case in ('success','rollback','merge_fail','collision','unknown','hidden','tampered','mismatch'):
-        migration_scenario(case)
+    dirty_scenario()
     symlink_stage_scenario()

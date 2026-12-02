@@ -11,7 +11,7 @@ def run(args,cwd,env=None,check=True):
     return subprocess.run(args,cwd=cwd,env=env,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,check=check)
 with tempfile.TemporaryDirectory(prefix='deploy-control-guard.') as directory:
     root=Path(directory);scripts=root/'scripts';scripts.mkdir()
-    for name in ['deploy.sh','deploy-remote.sh','deploy-db-backup.js','deploy-prepare-merge.sh','deploy-check-builds.js']:
+    for name in ['deploy.sh','deploy-remote.sh','deploy-prepare-merge.sh','deploy-check-builds.js']:
         shutil.copy2(source/name,scripts/name)
     run(['git','init','-q'],root);run(['git','config','user.name','Fixture'],root);run(['git','config','user.email','fixture@example.invalid'],root)
     run(['git','add','.'],root);run(['git','commit','-qm','committed controls'],root)

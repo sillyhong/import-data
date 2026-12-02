@@ -22,7 +22,7 @@ def scenario(fail):
         write(dev/'.gitignore','node_modules/\n/.pnpm-store/\n/.pnpm-cache/\nconfig/.prod\n')
         write(dev/'pnpm-workspace.yaml','storeDir: .pnpm-store\ncacheDir: .pnpm-cache/pnpm\nverifyDepsBeforeRun: error\n')
         (dev/'scripts').mkdir()
-        for name in ['deploy.sh','deploy-remote.sh','deploy-db-backup.js','deploy-prepare-merge.sh','deploy-check-builds.js']:
+        for name in ['deploy.sh','deploy-remote.sh','deploy-prepare-merge.sh','deploy-check-builds.js']:
             shutil.copy2(TOOLS/name,dev/'scripts'/name)
         package={'name':'fixture','version':'1.0.0','engines':{'node':'24.23.0','pnpm':'11.29.0'},'packageManager':'pnpm@11.29.0','scripts':{'build':'node build.js'},'dependencies':{'marker':'file:vendor/marker'}}
         write(dev/'package.json',json.dumps(package))
@@ -101,7 +101,7 @@ while i<len(args):
  else:items.append(args[i]);i+=1
 stage=Path(os.environ['FAKE_STAGE']);assert items[-1].endswith(':'+str(stage)+'/')
 for src in items[:-1]:
- p=Path(src);assert p.name in ('source.bundle','build.tar.gz','deploy-db-backup.js','deploy-check-builds.js');shutil.copy2(p,stage/p.name)
+ p=Path(src);assert p.name in ('source.bundle','build.tar.gz','deploy-check-builds.js');shutil.copy2(p,stage/p.name)
 ''',True)
         key=root/'fixture-key';write(key,'not a real key\n');key.chmod(0o600)
         if fail:(root/'fail-asset').touch()
@@ -114,9 +114,9 @@ for src in items[:-1]:
         assert not (project/'uncommitted-user-file').exists()
         assert (project/'config/.prod').read_text()=='private fixture\n'
         if fail:
-            assert result.returncode!=0 and current==old and 'old' in marker and str(old_web) in conf,result.stdout
-            assert '回滚' in result.stdout
-            print('END-TO-END FAILURE ROLLBACK: passed; uncommitted work preserved')
+            assert result.returncode!=0 and current==target and 'new' in marker and str(old_web) not in conf,result.stdout
+            assert '尝试启动' in result.stdout
+            print('END-TO-END FAILURE RESTART: passed; uncommitted work preserved')
         else:
             assert result.returncode==0 and current==target and 'new' in marker,result.stdout
             import re

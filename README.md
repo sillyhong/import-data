@@ -152,7 +152,7 @@ npm run importyeti:production -- status
 
 生产 API 保持单实例运行：启动后启用 ImportGenius 周日 00:00 采集，并加载 ImportYeti 每 4 天计划及其持久化启停状态（首次默认启用）；时区统一为 Asia/Shanghai。MySQL named lock 会阻止不同服务实例同时运行同一数据源的任务。计划细节与日志持久化方式见上节。
 
-ImportGenius / ImportYeti 的功能目录和数据库初始化说明分别见 [ImportGenius README](importgenius/README.md) 与 [ImportYeti README](importyeti/README.md)。ImportGenius 初始化与升级 SQL 统一位于 `importgenius/database/init.sql`；旧库执行前先备份，再通过任务页补索引并回填搜索侧表。
+ImportGenius / ImportYeti 的功能目录和数据库初始化说明分别见 [ImportGenius README](importgenius/README.md) 与 [ImportYeti README](importyeti/README.md)。ImportGenius 初始化与升级 SQL 统一位于 `importgenius/database/init.sql`；旧库可通过任务页补索引并回填搜索侧表。
 
 ### 海关数据
 
