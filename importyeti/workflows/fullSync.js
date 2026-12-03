@@ -3,11 +3,10 @@ const crawler = require('../crawler/crawler');
 
 const REFRESH_DAYS = 4;
 
-async function hasAnyImportYetiData() {
+async function hasStoredImportYetiData() {
   const pool = database.getPool();
   const [rows] = await pool.query(
     `SELECT
-       EXISTS (SELECT 1 FROM iy_crawl_targets LIMIT 1) AS has_targets,
        EXISTS (SELECT 1 FROM iy_entities LIMIT 1) AS has_entities,
        EXISTS (SELECT 1 FROM iy_shipments LIMIT 1) AS has_shipments`
   );
@@ -67,8 +66,8 @@ async function runFullSync(options = {}) {
   console.log('[ImportYeti][概况] 当前数据库数据量估算：');
   await crawler.showStatus();
 
-  if (!summary.processed && !refreshed && !(await hasAnyImportYetiData())) {
-    throw new Error('[ImportYeti][流程] 没有采集任何档案，ImportYeti 数据库和队列均为空。请先添加公司或供应商档案链接，例如：npm run importyeti:production -- seed https://www.importyeti.com/company/<slug>，再执行完整采集流程。');
+  if (!summary.processed && !(await hasStoredImportYetiData())) {
+    throw new Error('[ImportYeti][流程] 当前没有已保存的档案或提单，本次也没有采集任何档案。完整采集流程不会自动发现初始档案；请先添加公司或供应商档案链接，例如：npm run importyeti:production -- seed https://www.importyeti.com/company/<slug>，再执行完整采集流程。');
   }
 
   console.log(`[ImportYeti][流程] 结果：成功 ${summary.succeeded}；失败 ${summary.failed}；访问受限 ${summary.blocked}；已保存队列状态。`);
