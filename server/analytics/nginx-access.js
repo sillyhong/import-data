@@ -210,6 +210,55 @@ function referrerDomain(value) {
   }
 }
 
+function ipv6Words(value) {
+  const address = String(value || '').toLowerCase();
+  if (net.isIP(address) !== 6) return null;
+  const compressed = address.includes('::');
+  const parts = compressed ? address.split('::') : [address];
+  if (parts.length > 2) return null;
+  const parseGroups = part => {
+    if (!part) return [];
+    const words = [];
+    for (const group of part.split(':')) {
+      if (group.includes('.')) {
+        const octets = group.split('.').map(Number);
+        if (octets.length !== 4 || octets.some(value => !Number.isInteger(value) || value < 0 || value > 255)) return null;
+        words.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+      } else words.push(Number.parseInt(group, 16));
+    }
+    return words;
+  };
+  const left = parseGroups(parts[0]);
+  const right = compressed ? parseGroups(parts[1]) : [];
+  if (!left || !right) return null;
+  const missing = 8 - left.length - right.length;
+  if (compressed ? missing < 1 : missing !== 0) return null;
+  return compressed ? [...left, ...Array(missing).fill(0), ...right] : left;
+}
+
+function mappedIpv4Address(words) {
+  if (!words || words.slice(0, 5).some(word => word !== 0) || words[5] !== 0xffff) return '';
+  return [words[6] >> 8, words[6] & 0xff, words[7] >> 8, words[7] & 0xff].join('.');
+}
+
+function isLoopbackAddress(value) {
+  const version = net.isIP(value);
+  if (version === 4) return Number(value.split('.', 1)[0]) === 127;
+  if (version !== 6) return false;
+  const words = ipv6Words(value);
+  if (!words) return false;
+  if (words.slice(0, 7).every(word => word === 0) && words[7] === 1) return true;
+  const mappedAddress = mappedIpv4Address(words);
+  return Boolean(mappedAddress && isLoopbackAddress(mappedAddress));
+}
+
+function normalizeClientAddress(value) {
+  const version = net.isIP(value);
+  if (version === 4) return value;
+  if (version === 6) return mappedIpv4Address(ipv6Words(value)) || value.toLowerCase();
+  return '';
+}
+
 function parseCombinedLine(line, { mode = 'live' } = {}) {
   const match = String(line || '').match(/^(\S+)\s+\S+\s+\S+\s+\[([^\]]+)\]\s+"(GET)\s+(\S+)\s+HTTP\/[^\"]+"\s+(\d{3})\s+\S+\s+"([^\"]*)"\s+"([^\"]*)"(?:\s+"([^\"]*)")?\s*$/);
   if (!match) return null;
@@ -235,7 +284,8 @@ function parseCombinedLine(line, { mode = 'live' } = {}) {
   const device = classifyDevice(userAgent);
   const occurredAt = parseNginxTime(rawTime);
   if (!pagePath || !occurredAt || !device) return null;
-  const ip = clientAddress.startsWith('::ffff:') ? clientAddress.slice(7) : clientAddress;
+  const ip = normalizeClientAddress(clientAddress);
+  if (isLoopbackAddress(ip)) return null;
   return {
     occurredAt,
     ip: net.isIP(ip) ? ip : '',

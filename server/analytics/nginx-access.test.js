@@ -9,9 +9,9 @@ const { parseCombinedLine, validateCombinedLogFiles, combinedLogHasHostField, ac
 const mobile = 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148';
 const timestamp = '[06/Dec/2026:12:00:00 +0800]';
 
-function line(request, { host = 'xyglassaccessories.com:443', status = 200, userAgent = mobile } = {}) {
+function line(request, { host = 'xyglassaccessories.com:443', status = 200, userAgent = mobile, clientAddress = '203.0.113.8' } = {}) {
   const suffix = host === null ? '' : ` "${host}"`;
-  return `203.0.113.8 - - ${timestamp} "${request}" ${status} 123 "https://search.example/path?q=private" "${userAgent}"${suffix}`;
+  return `${clientAddress} - - ${timestamp} "${request}" ${status} 123 "https://search.example/path?q=private" "${userAgent}"${suffix}`;
 }
 
 test('history mode accepts shared combined records and groups public locale routes', () => {
@@ -77,6 +77,26 @@ test('live readiness follows the last complete record and reports a missing Host
 test('common crawler requests are excluded', () => {
   const crawler = line('GET /about HTTP/1.1', { userAgent: 'Googlebot/2.1' });
   assert.equal(parseCombinedLine(crawler, { mode: 'history' }), null);
+});
+
+test('loopback health checks are excluded from page views', () => {
+  const localAddresses = [
+    '127.0.0.1',
+    '127.23.45.67',
+    '::1',
+    '0:0:0:0:0:0:0:1',
+    '::ffff:127.0.0.1',
+    '::ffff:7f00:1',
+    '0:0:0:0:0:ffff:7f00:1',
+  ];
+  for (const mode of ['live', 'history']) {
+    for (const clientAddress of localAddresses) {
+      assert.equal(parseCombinedLine(line('GET /app/analytics HTTP/1.1', { clientAddress }), { mode }), null);
+    }
+  }
+  assert.equal(parseCombinedLine(line('GET /app/analytics HTTP/1.1'), { mode: 'live' }).pagePath, '/app/analytics');
+  const mappedPublicAddress = parseCombinedLine(line('GET /about HTTP/1.1', { clientAddress: '::ffff:c000:201' }), { mode: 'live' });
+  assert.equal(mappedPublicAddress.ip, '192.0.2.1');
 });
 
 
