@@ -8,10 +8,12 @@ import {
   FileTextOutlined,
   TeamOutlined,
   ThunderboltOutlined,
+  AreaChartOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
 } from '@ant-design/icons';
 import { Link, Outlet, useLocation } from 'react-router-dom';
+import PageViewTracker from './PageViewTracker';
 import './AppLayout.css';
 
 const { Sider, Content } = Layout;
@@ -36,6 +38,7 @@ const navigation = [
   { key: '/app/tasks', icon: <ThunderboltOutlined />, label: <Link to="/app/tasks">任务执行</Link> },
   { key: '/app/robot-tasks', icon: <TeamOutlined />, label: <Link to="/app/robot-tasks">客户开发任务</Link> },
   { key: '/app/task-logs', icon: <FileTextOutlined />, label: <Link to="/app/task-logs">任务日志</Link> },
+  { key: '/app/analytics', icon: <AreaChartOutlined />, label: <Link to="/app/analytics">访问分析</Link> },
 ];
 
 function AppLayout() {
@@ -64,6 +67,8 @@ function AppLayout() {
   };
   const selectedKey = pathname.startsWith('/app/task-logs') || pathname.startsWith('/app/scheduler-logs')
     ? '/app/task-logs'
+    : pathname.startsWith('/app/analytics')
+    ? '/app/analytics'
     : pathname.startsWith('/app/robot-tasks')
     ? '/app/robot-tasks'
     : pathname.startsWith('/app/tasks')
@@ -114,6 +119,7 @@ function AppLayout() {
 
   return (
     <Layout className={`workspace-layout${isMobile ? ' workspace-layout--mobile' : ''}${!isMobile && desktopCollapsed ? ' workspace-layout--sidebar-hidden' : ''}`}>
+      <PageViewTracker />
       {!isMobile && !desktopCollapsed && <Sider className="workspace-sider" width={248}>{navigationContent}</Sider>}
       {isMobile && <Drawer
         className="workspace-mobile-drawer"

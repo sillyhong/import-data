@@ -48,6 +48,7 @@ IMPORTGENIUS_PRODUCTION_DB_PASSWORD="replace#this-password"
 | `IMPORTGENIUS_DB_CONNECTION_LIMIT` | `10` | ImportGenius 连接池上限 |
 | `IMPORTGENIUS_RETRY_ATTEMPTS` | `4` | ImportGenius 暂时性请求/数据库错误的总尝试次数，包含首次执行 |
 | `IMPORTGENIUS_COUNTRY` | `usa` | 直接运行历史单独入库脚本时的国家；任务页与 CLI 显式参数不受此项覆盖 |
+| IMPORTGENIUS_ANALYTICS_ACCESS_LOG | 未配置时关闭 | ImportGenius 访问分析使用的 Nginx combined 格式日志绝对路径；实时采集要求日志行包含 `$http_host`，且只接收目标站点 Host。建议使用域名专属日志。API 启动时补读日志，之后监听目录变更，并支持同名前缀轮转及 `.gz` 文件 |
 | `IMPORTYETI_DB_CONNECTION_LIMIT` | `10` | ImportYeti 连接池上限 |
 | `IMPORTYETI_DELAY_MS` | `3000` | ImportYeti 请求间隔，至少 2000 ms |
 | `IMPORTYETI_TIMEOUT_MS` | `25000` | ImportYeti 请求超时，至少 10000 ms |
@@ -56,7 +57,7 @@ IMPORTGENIUS_PRODUCTION_DB_PASSWORD="replace#this-password"
 
 ## 客户资料读取令牌
 
-任务执行、终止和定时器启停不需要令牌。`TASK_CONTROL_TOKEN` 仅用于可选的 Robot 客户明细读取保护；本项目默认关闭读取令牌要求。
+任务执行、终止和定时器启停不需要令牌。生产 `/app/analytics` 汇总接口始终要求 `TASK_CONTROL_TOKEN`；缺少配置时拒绝读取。Robot 客户明细读取也可选用该令牌保护，本项目默认关闭 Robot 读取令牌要求。
 
 客户开发明细的读取方式也从 `.prod.importgenius` 配置：
 
@@ -64,13 +65,13 @@ IMPORTGENIUS_PRODUCTION_DB_PASSWORD="replace#this-password"
 IMPORTGENIUS_ROBOT_READ_REQUIRE_TOKEN=false
 ```
 
-设为 `false` 时，客户开发“进度与名单”页面进入后直接由后端查询数据库，页面无需填写读取令牌。配置中不返回令牌或数据库口令给浏览器。设为 `true`（缺省值）时，生产 Robot 客户明细读取需要 `TASK_CONTROL_TOKEN`；任务的启动、终止、重试、继续、初始化、核对和定时器启停均不校验此令牌。环境变量中的同名读取选项优先于文件。
+设为 `false` 时，客户开发“进度与名单”页面进入后直接由后端查询数据库，页面无需填写读取令牌。配置中不返回令牌或数据库口令给浏览器。设为 `true`（缺省值）时，生产 Robot 客户明细读取需要 `TASK_CONTROL_TOKEN`；访问分析汇总始终需要该令牌。访问分析页面只在当前页面内存中保留用户输入，并通过请求头发送，不写入浏览器存储。任务的启动、终止、重试、继续、初始化、核对和定时器启停均不校验此令牌。环境变量中的同名读取选项优先于文件。
 
 ```dotenv
 TASK_CONTROL_TOKEN="replace-with-a-long-random-token"
 ```
 
-此启动加载只允许 Robot 明细读取令牌 `TASK_CONTROL_TOKEN` 一个键；不会读取 `.prod.importyeti` 中的值，不会把数据库配置键批量写入进程环境，也不允许文件改变 `TASK_ENV` / `NODE_ENV`。非空进程环境值优先；未设置或空值时使用 `.prod.importgenius` 中的值。若不再需要读取令牌，可清除进程变量和配置文件中的该值；`IMPORTGENIUS_ROBOT_READ_REQUIRE_TOKEN=false` 时不需要此令牌：
+此启动加载只允许 `TASK_CONTROL_TOKEN` 一个键；不会读取 `.prod.importyeti` 中的值，不会把数据库配置键批量写入进程环境，也不允许文件改变 `TASK_ENV` / `NODE_ENV`。非空进程环境值优先；未设置或空值时使用 `.prod.importgenius` 中的值。生产访问分析需要该令牌；Robot 读取关闭令牌保护时可不填写：
 
 ```bash
 unset TASK_CONTROL_TOKEN
@@ -86,7 +87,7 @@ npm run server
 npm run server:dev
 
 # 生产 API，脚本设置 TASK_ENV=production、NODE_ENV=production
-# Robot 客户明细读取令牌（可选）从 config/.prod.importgenius 自动加载
+# 生产访问分析需要令牌；Robot 客户明细读取令牌按 IMPORTGENIUS_ROBOT_READ_REQUIRE_TOKEN 配置
 npm run server
 
 # 同时启动 React 开发服务器与本地环境 API

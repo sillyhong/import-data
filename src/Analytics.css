@@ -1,0 +1,31 @@
+.analytics-page { display: flex; flex-direction: column; gap: 16px; }
+.analytics-filter,
+.analytics-panel,
+.analytics-stat-card { border-radius: 12px; box-shadow: 0 8px 24px rgba(27, 54, 88, .045); }
+.analytics-filter .ant-card-body { display: flex; flex-direction: column; gap: 10px; }
+.analytics-filter-note { font-size: 12px; }
+.analytics-alert { border-radius: 10px; }
+.analytics-summary-row .ant-statistic-title { color: #718198; font-size: 12px; }
+.analytics-summary-row .ant-statistic-content { color: #19385d; font-size: 28px; font-weight: 650; }
+.analytics-panel .ant-card-head { min-height: 52px; border-bottom-color: #edf1f5; }
+.analytics-chart-legend { display: flex; gap: 18px; margin: 2px 0 12px; color: #728198; font-size: 12px; }
+.analytics-chart-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.analytics-chart-legend i { width: 9px; height: 9px; border-radius: 3px; }
+.analytics-legend-pv, .analytics-bar-pv { background: #4b91e2; }
+.analytics-legend-uv, .analytics-bar-uv { background: #71c5ab; }
+.analytics-chart { display: flex; align-items: stretch; gap: 6px; min-height: 190px; overflow-x: auto; padding: 8px 2px 0; }
+.analytics-chart-day { display: flex; flex: 1 0 28px; flex-direction: column; align-items: center; justify-content: flex-end; gap: 8px; min-width: 28px; }
+.analytics-chart-day .ant-typography { font-size: 10px; white-space: nowrap; }
+.analytics-chart-bars { display: flex; align-items: flex-end; gap: 3px; width: 100%; height: 148px; border-bottom: 1px solid #e7edf3; }
+.analytics-bar-pv, .analytics-bar-uv { display: block; flex: 1; min-height: 0; border-radius: 4px 4px 0 0; }
+.analytics-device-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.analytics-device-row { display: flex; justify-content: space-between; padding: 12px 14px; border: 1px solid #edf1f5; border-radius: 8px; }
+@media (max-width: 767px) {
+  .analytics-page { gap: 12px; }
+  .analytics-filter .ant-card-body { padding: 14px; }
+  .analytics-filter .ant-picker-range { width: 100%; }
+  .analytics-summary-row .ant-card-body { padding: 14px; }
+  .analytics-summary-row .ant-statistic-content { font-size: 22px; }
+  .analytics-chart { min-height: 170px; }
+  .analytics-chart-bars { height: 128px; }
+}
