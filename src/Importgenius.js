@@ -119,6 +119,7 @@ function Importgenius() {
   const hsOverviewRequestRef = useRef(0);
   const hsDetailRequestRef = useRef(0);
   const hs6Invalid = Boolean(hs6.trim()) && !/^\d{6}$/.test(hs6.trim());
+  const keywordInvalid = Boolean(keyword.trim()) && Array.from((keyword.match(/[\p{L}\p{N}]+/gu) || []).join('')).length < 2;
   const mobileLayout = useMobileLayout();
   const [timeFiltersOpen, setTimeFiltersOpen] = useState(false);
   const selectedTimeFilters = Number(Boolean(mostRecentRange?.[0] && mostRecentRange?.[1]))
@@ -172,7 +173,7 @@ function Importgenius() {
   const closeHsDetail = () => { hsDetailRequestRef.current += 1; setHsCompany(null); setHsDetail(null); setHsDetailError(''); };
 
   const fetchData = useCallback(async (requestedPage = 1, requestedPageSize = pageSize, cursor) => {
-    if (hs6Invalid) return;
+    if (hs6Invalid || keywordInvalid) return;
     const request = ++listRequestRef.current;
     try {
       setLoading(true)
@@ -220,18 +221,18 @@ function Importgenius() {
       if (mountedRef.current && request === listRequestRef.current) setLoading(false)
 
     }
-  }, [countryValue, productType, keyword, isTarget, mostRecentRange, createdRange, pageSize, hs6, hsStatus, hs6Invalid])
+  }, [countryValue, productType, keyword, isTarget, mostRecentRange, createdRange, pageSize, hs6, hsStatus, hs6Invalid, keywordInvalid])
 
   useEffect(() => {
     fetchData(1, pageSize, null)
   }, [])
 
   const resetAndFetch = useCallback(() => {
-    if (hs6Invalid) return;
+    if (hs6Invalid || keywordInvalid) return;
     cursorByPageRef.current = { 1: null }
     setPageIndex(1)
     fetchData(1, pageSize, null)
-  }, [fetchData, pageSize, hs6Invalid])
+  }, [fetchData, pageSize, hs6Invalid, keywordInvalid])
 
   const handleCountryValueChange = useCallback((value) => {
     setCountryValue(value)
@@ -538,7 +539,8 @@ function Importgenius() {
           <Col xs={12} sm={6} xl={6}>
             <div className="filter-field">
               <Text className="filter-label">关键词</Text>
-              <Input size="large" placeholder="输入关键词" value={keyword} onChange={event => setKeyword(event.target.value)} allowClear />
+              <Input size="large" placeholder="公司名称或商品关键词" value={keyword} status={keywordInvalid ? 'error' : undefined} onChange={event => setKeyword(event.target.value)} allowClear aria-label="关键词" aria-invalid={keywordInvalid} />
+              {keywordInvalid && <Text type="danger" role="alert">请输入至少两个字母或数字。</Text>}
             </div>
           </Col>
           <Col xs={12} sm={6} xl={6}>
@@ -580,7 +582,7 @@ function Importgenius() {
               {selectedTimeFilters > 0 && <span className="ig-time-filter-count">{selectedTimeFilters}</span>}
               {timeFiltersOpen ? <UpOutlined /> : <DownOutlined />}
             </Button>
-            <Button className="filter-submit" disabled={hs6Invalid} onClick={resetAndFetch} size="large" type="primary" icon={<SearchOutlined />}>
+            <Button className="filter-submit" disabled={hs6Invalid || keywordInvalid} onClick={resetAndFetch} size="large" type="primary" icon={<SearchOutlined />}>
               查询线索
             </Button>
           </div>
@@ -625,7 +627,7 @@ function Importgenius() {
           </Col>
           {!mobileLayout && <Col xs={24} sm={24} md={6} xl={6}>
             <div className="filter-actions">
-              <Button className="filter-submit" disabled={hs6Invalid} onClick={resetAndFetch} size="large" type="primary" icon={<SearchOutlined />}>
+              <Button className="filter-submit" disabled={hs6Invalid || keywordInvalid} onClick={resetAndFetch} size="large" type="primary" icon={<SearchOutlined />}>
                 查询线索
               </Button>
             </div>

@@ -1,5 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import TaskRunner from './TaskRunner';
 import { deleteImportGeniusBatch, getImportGeniusBatches, getTaskCatalog, getTaskRun, runTask, stopTask } from './API/tasks';
 
@@ -349,4 +350,17 @@ test('collection waits for the first compatible batch response and keeps validat
   await act(async () => { failRefresh(new Error('请求失败（HTTP 404）')); });
   for (const title of titles) expect(within(card(title)).getByRole('button', { name: /执行任务/ })).toBeDisabled();
   expect(runTask).not.toHaveBeenCalled();
+});
+
+test('company index scheduler shows its maintenance window and log entry', async () => {
+  const state = readyCatalog();
+  state.schedulers = [{ id: 'importgenius.company-index-nightly', taskId: 'importgenius.company-index-maintenance',
+    name: 'ImportGenius 公司名称索引维护', enabled: true, cron: '* 2-4 * * *', timezone: 'Asia/Shanghai', complete: false }];
+  getTaskCatalog.mockResolvedValue(state);
+  render(<MemoryRouter><TaskRunner /></MemoryRouter>);
+  await screen.findByText('补充 shipment 明细', { selector: '.task-card-title' });
+  fireEvent.click(screen.getByRole('tab', { name: /定时任务/ }));
+  expect(await screen.findByText(/每日 02:00–05:00/)).toBeInTheDocument();
+  expect(screen.getByText(/窗口开始时已有任务执行则跳过本日/)).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: '查看维护日志' })).toHaveAttribute('href', '/app/task-logs');
 });
