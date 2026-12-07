@@ -23,7 +23,7 @@ const hsPath = path.resolve(__dirname, '../../importgenius/hs/store.js');
 if (fs.existsSync(hsPath)) require.cache[hsPath] = { id: hsPath, filename: hsPath, loaded: true, exports: { companySummaries: async () => new Map() } };
 const { getImportgenius } = require('./importgenius');
 
-test('keyword queries preserve filters, count and cursor while starting at the fulltext table', async () => {
+test('keyword queries union product and company matches while preserving filters and pagination', async () => {
   fullText = true; calls = [];
   const ctx = { query: { keyword: 'metal', country: 'usa', page: '1', pageSize: '1', mostRecentFrom: '2026-10-01' } };
   await getImportgenius(ctx);
@@ -34,9 +34,10 @@ test('keyword queries preserve filters, count and cursor while starting at the f
   const count = calls.find(c => c.sql.includes('COUNT(*) AS total'));
   const data = calls.find(c => c.sql.includes('ORDER BY i.mostRecentDate'));
   for (const q of [count, data]) {
-    assert.match(q.sql, /FROM importgenius_search igs STRAIGHT_JOIN importgenius i/);
-    assert.match(q.sql, /MATCH\(igs\.product_description\) AGAINST/);
-    assert.deepEqual(q.params, ['usa', '+metal*', '2026-10-01 00:00:00']);
+    assert.match(q.sql, /MATCH\(product_description\) AGAINST/);
+    assert.match(q.sql, /UNION SELECT id FROM importgenius WHERE company LIKE \? AND country = \?/);
+    assert.match(q.sql, /STRAIGHT_JOIN importgenius i ON i\.id = candidates\.id/);
+    assert.deepEqual(q.params, ['+metal*', '%metal%', 'usa', 'usa', '2026-10-01 00:00:00']);
   }
 });
 
@@ -47,7 +48,19 @@ test('without a fulltext index keyword queries retain the generated-column fallb
   assert.equal(ctx.body.total, 2);
   const query = calls.find(c => c.sql.includes('ORDER BY i.mostRecentDate'));
   assert.match(query.sql, /FROM importgenius i/);
-  assert.match(query.sql, /i\.product_description_generated LIKE \?/);
+  assert.match(query.sql, /i\.company LIKE \? OR i\.product_description_generated LIKE \?/);
   assert.doesNotMatch(query.sql, /importgenius_search/);
-  assert.deepEqual(query.params, ['%metal%']);
+  assert.deepEqual(query.params, ['%metal%', '%metal%']);
+});
+
+test('company keywords support hyphens and spaces with the same ordered match', async () => {
+  for (const keyword of ['mmd-distributers-inc', 'MMD DISTRIBUTERS INC']) {
+    fullText = true; calls = [];
+    const ctx = { query: { keyword, country: 'usa', pageSize: '20' } };
+    await getImportgenius(ctx);
+    const query = calls.find(c => c.sql.includes('COUNT(*) AS total'));
+    assert.equal(query.params[1].toLowerCase(), '%mmd%distributers%inc%');
+    assert.deepEqual(query.params.slice(2), ['usa', 'usa']);
+    assert.equal(ctx.body.total, 2);
+  }
 });
