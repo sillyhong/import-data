@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Card, Checkbox, Col, Divider, Input, InputNumber, Modal, Row, Select, Space, Tabs, Tag, Tooltip, Typography, message } from 'antd';
-import { ClockCircleOutlined, DatabaseOutlined, FileTextOutlined, InfoCircleOutlined, ReloadOutlined, SearchOutlined, StopOutlined, TeamOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import { ClockCircleOutlined, DatabaseOutlined, DeleteOutlined, FileTextOutlined, InfoCircleOutlined, ReloadOutlined, SearchOutlined, StopOutlined, TeamOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { Link } from 'react-router-dom';
 import PageHeading from './PageHeading';
 import { deleteImportGeniusBatch, getImportGeniusBatches, getTaskCatalog, getTaskRun, runTask, stopTask, updateTaskScheduler } from './API/tasks';
@@ -635,26 +635,56 @@ function TaskRunner() {
                 />
               </Col>
               <Col xs={24}>
+                <div className="task-batch-toolbar">
+                  <div className="task-batch-toolbar-copy">
+                    <Text strong>批次列表</Text>
+                    <Text type="secondary">重新读取当前国家的服务器目录和批次清单，更新列表及异常状态；不会执行采集或修改文件。</Text>
+                  </div>
+                  <Button
+                    className="task-batch-refresh-button"
+                    icon={<ReloadOutlined />}
+                    loading={batchesLoading}
+                    disabled={Boolean(deleteBatchTarget)}
+                    onClick={loadBatches}
+                  >刷新批次列表</Button>
+                </div>
                 {!batchesLoading && countryFolderExists === false && <Alert
-                  className="task-inline-alert"
+                  className="task-batch-state task-batch-state-missing"
                   type="warning"
                   showIcon
-                  message={`服务器目录 importer/${taskCountry} 不存在`}
-                  description="此国家当前没有可续跑的采集目录。刷新后，不存在的批次会从下拉中移除，无需删除；仍存在的批次可选中后点击“删除选中批次”。新建采集会自动创建目录。"
-                  action={<Button size="small" onClick={loadBatches}>刷新批次</Button>}
+                  message="当前国家还没有采集目录"
+                  description={<span>服务器上暂不存在 <code>importer/{taskCountry}</code>。新建列表或完整采集时会自动建立目录。</span>}
                 />}
                 <div className="task-batch-note">
-                  <Text type="secondary">新建会按上海日期保存独立批次；续跑沿用原批次，跨日不换目录。补详情和入库始终使用选定批次。</Text>
-                  <Button size="small" loading={batchesLoading} onClick={loadBatches}>校验并刷新批次</Button>
-                  {selectedBatch && <Text type="secondary">当前批次：{selectedBatch.batchId} · {batchProgress(selectedBatch)}</Text>}
+                  <Text type="secondary">新建采集会按日期保存独立批次；补详情、入库和续跑都会使用当前选中的批次。</Text>
+                  {selectedBatch && !selectedBatch.unavailable && <div className="task-batch-selected">
+                    <span className="task-batch-selected-label">当前选择</span>
+                    <span className="task-batch-selected-id">{selectedBatch.batchId}</span>
+                    <span className="task-batch-selected-progress">{batchProgress(selectedBatch)}</span>
+                    {selectedBatch && !selectedBatch.legacy && <Button
+                      className="task-batch-delete-button"
+                      danger
+                      size="small"
+                      icon={<DeleteOutlined />}
+                      disabled={running || batchesLoading || environment === 'unknown' || selectedBatch.folderExists === false}
+                      onClick={() => setDeleteBatchTarget({ country: taskCountry, batchId: selectedBatch.batchId })}
+                    >删除批次</Button>}
+                  </div>}
                   {selectedBatch?.unavailable && <Alert
-                    className="task-inline-alert"
+                    className="task-batch-state task-batch-state-broken"
                     type="error"
                     showIcon
                     message={selectedBatch.folderExists ? '批次目录存在，但清单缺失或损坏，不能续跑' : '该批次目录已不存在'}
                     description={selectedBatch.unavailableReason}
+                    action={selectedBatch.folderExists && <Button
+                      className="task-batch-delete-button"
+                      danger
+                      size="small"
+                      icon={<DeleteOutlined />}
+                      disabled={running || batchesLoading || environment === 'unknown'}
+                      onClick={() => setDeleteBatchTarget({ country: taskCountry, batchId: selectedBatch.batchId, unavailable: true })}
+                    >删除无效批次</Button>}
                   />}
-                  {selectedBatch && !selectedBatch.legacy && <Button danger size="small" disabled={running || batchesLoading || environment === 'unknown' || selectedBatch.folderExists === false} onClick={() => setDeleteBatchTarget({ country: taskCountry, batchId: selectedBatch.batchId, unavailable: selectedBatch.unavailable })}>{selectedBatch.unavailable ? '删除无效批次' : '删除选中批次'}</Button>}
                   {waitingForCreatedBatch && <Text type="warning">本次新批次 {pendingCreatedBatch.batchId} 尚未生成可用快照，可能仍在预检或已提前失败，请查看运行日志。需要处理其他历史数据时，请从下拉明确选择已有批次。</Text>}
                   {selectedBatch?.pages.length > 20 && <Text type="secondary">本批次共有 {selectedBatch.pages.length} 页，请明确填写其中最多 20 页；不会自动截取。</Text>}
                   {batchPageError && <Text type="warning">{batchPageError} 新建采集仍使用填写的页码。</Text>}
@@ -874,6 +904,7 @@ function TaskRunner() {
       </Card>
 
       <Modal
+        className="task-batch-delete-modal"
         title="确认删除采集批次"
         visible={Boolean(deleteBatchTarget)}
         okText="确认删除"
@@ -888,9 +919,26 @@ function TaskRunner() {
         onOk={confirmDeleteBatch}
         destroyOnClose
       >
-        <Alert type="warning" showIcon message={`删除 ${deleteBatchTarget?.country || ''} 的批次 ${deleteBatchTarget?.batchId || ''}？`} description={deleteBatchTarget?.unavailable
-          ? '该批次清单缺失或损坏，无法核对目录原属环境。确认后只会删除这个明确选中的批次目录及其中文件；已入库的数据和任务日志不会删除。'
-          : '将永久删除该批次目录中的列表、详情和进度文件，无法恢复。已入库的数据及任务日志不会删除。'} />
+        <div className="task-batch-delete-confirmation">
+          <div className="task-batch-delete-confirmation-path">
+            <span className="task-batch-delete-confirmation-icon"><DeleteOutlined /></span>
+            <div>
+              <div className="task-batch-delete-confirmation-title">{deleteBatchTarget?.unavailable ? '删除这个无效批次？' : '删除这个采集批次？'}</div>
+              <code>importer/{deleteBatchTarget?.country || ''}/{deleteBatchTarget?.batchId || ''}</code>
+            </div>
+          </div>
+          {deleteBatchTarget?.unavailable ? <div className="task-batch-delete-warning">
+            批次清单缺失或损坏，无法核对目录原属环境。请先确认当前环境和上方路径，再继续删除。
+          </div> : <div className="task-batch-delete-content">
+            <div className="task-batch-delete-content-label">将删除</div>
+            <div>此目录中的列表 JSON、详情 JSON、批次清单和进度文件。</div>
+          </div>}
+          <div className="task-batch-delete-retained">
+            <span className="task-batch-delete-retained-label">会保留</span>
+            <span>已写入 MySQL 的数据和任务日志。</span>
+          </div>
+          <div className="task-batch-delete-final-note">删除后无法恢复。</div>
+        </div>
       </Modal>
 
       <Modal

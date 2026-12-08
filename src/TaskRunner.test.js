@@ -97,7 +97,7 @@ test('deleting a selected batch requires confirmation and refreshes the list', a
   getTaskCatalog.mockResolvedValue(readyCatalog());
   deleteImportGeniusBatch.mockResolvedValue({});
   render(<TaskRunner />);
-  const button = await screen.findByRole('button', { name: '删除选中批次' });
+  const button = await screen.findByRole('button', { name: '删除批次' });
   fireEvent.click(button);
   expect(deleteImportGeniusBatch).not.toHaveBeenCalled();
   const dialog = await screen.findByRole('dialog', { name: '确认删除采集批次' });
@@ -105,7 +105,7 @@ test('deleting a selected batch requires confirmation and refreshes the list', a
   getImportGeniusBatches.mockResolvedValue({ batches: [] });
   fireEvent.click(within(dialog).getByRole('button', { name: '确认删除' }));
   await waitFor(() => expect(deleteImportGeniusBatch).toHaveBeenCalledWith('usa', pendingBatch.batchId));
-  await waitFor(() => expect(screen.queryByRole('button', { name: '删除选中批次' })).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByRole('button', { name: '删除批次' })).not.toBeInTheDocument());
 });
 
 test('stop sends the exact run once, polls stopping through to stopped, and preserves its logs', async () => {
@@ -240,9 +240,9 @@ test('a country without an importer folder is clearly marked and can be rechecke
   getTaskCatalog.mockResolvedValue(readyCatalog());
   getImportGeniusBatches.mockResolvedValue({ batches: [pendingBatch], countryFolderExists: false });
   render(<TaskRunner />);
-  expect(await screen.findByText('服务器目录 importer/usa 不存在')).toBeInTheDocument();
-  expect(screen.getByText(/不存在的批次会从下拉中移除，无需删除/)).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: '校验并刷新批次' })).toBeEnabled();
+  expect(await screen.findByText('当前国家还没有采集目录')).toBeInTheDocument();
+  expect(screen.getByText(/新建列表或完整采集时会自动建立目录/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '刷新批次列表' })).toBeEnabled();
 });
 
 test('a stale resume selection reports the missing directory and refreshes the batch dropdown', async () => {
@@ -276,7 +276,7 @@ test('a batch folder with a missing manifest is marked unusable and can be delet
   getImportGeniusBatches.mockResolvedValue({ batches: [brokenBatch], countryFolderExists: true });
   render(<TaskRunner />);
   await screen.findByText('补充 shipment 明细', { selector: '.task-card-title' });
-  await waitFor(() => expect(screen.getByRole('button', { name: '校验并刷新批次' })).not.toHaveClass('ant-btn-loading'));
+  await waitFor(() => expect(screen.getByRole('button', { name: '刷新批次列表' })).not.toHaveClass('ant-btn-loading'));
   await waitFor(() => expect(getImportGeniusBatches).toHaveBeenCalledWith('usa'));
   await expect(getImportGeniusBatches.mock.results[0].value).resolves.toMatchObject({ countryFolderExists: true, batches: [expect.objectContaining({ country: 'usa', unavailable: true })] });
   fireEvent.mouseDown(screen.getByRole('combobox', { name: '已有采集批次' }));
