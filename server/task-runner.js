@@ -11,6 +11,7 @@ const { createBatchId, validateBatchId } = batchStorage;
 const { INTERVAL_DAYS, firstRunAt, advanceRunAt, createIntervalState } = require('./interval-schedule');
 const { normalizeImportInfoParams } = require('../importyeti/enrichment/profileUrl');
 const { normalizePilotParams } = require('./enrichment/bridge');
+const { createCompanyIndexScheduler, SCHEDULER_ID: COMPANY_INDEX_SCHEDULER_ID, TASK_ID: COMPANY_INDEX_TASK_ID, CRON: COMPANY_INDEX_CRON } = require('./company-index-schedule');
 
 const projectRoot = path.resolve(__dirname, '..');
 const workerPath = path.join(__dirname, 'tasks', 'worker.js');
@@ -21,7 +22,9 @@ const SCHEDULER_TIMEZONE = 'Asia/Shanghai';
 const WEEKLY_SCHEDULER_ID = 'importgenius.weekly';
 const IMPORTYETI_SCHEDULER_ID = 'importyeti.every-four-days';
 const IMPORTYETI_SCHEDULE_PARAMS = { maxTargets: 100, maxDepth: 2, delayMs: 3000, retryFailed: true, retryBlocked: false };
+const companyIndexScheduleAccess = Symbol('companyIndexScheduleAccess');
 const TASKS = [
+  { id: COMPANY_INDEX_TASK_ID, group: '系统任务', name: '公司名称索引维护', description: '在凌晨维护窗口分批回填公司名称索引并校验，未完成时下次从断点继续。', params: [] },
   { id: 'importgenius.fetch-importers', group: 'ImportGenius', name: '抓取 importer 列表', description: '新采集按上海日期和唯一批次保存指定页码，不覆盖历史列表；选择已有批次时只补未完成列表页，旧版数据可选 legacy。', params: ['country', 'pages', 'batchId'] },
   { id: 'importgenius.fetch-shipments', group: 'ImportGenius', name: '补充 shipment 明细', description: '读取选中采集批次的 importer JSON，补充当前站点的提单明细；同批次续跑跳过已完成记录，新批次不沿用旧批次详情。旧版数据可选 legacy。', params: ['country', 'pages', 'batchId'] },
   { id: 'importgenius.import-batch', group: 'ImportGenius', name: '批量写入 MySQL', description: '将选中采集批次（含 legacy 旧版数据）的指定页按公司 URL、提单号追加合并到 importgenius.raw；MySQL 自动计算商品描述，搜索侧表存在时同步描述。', params: ['country', 'pages', 'batchId'] },
@@ -58,6 +61,7 @@ let importYetiSchedulerRunId = null;
 let importYetiTickRunning = false;
 let importYetiLastSkippedDue = null;
 let importYetiSchedulerError = null;
+let companyIndexScheduler = null;
 
 function getEnvironment() {
   return ['local', 'production'].includes(process.env.TASK_ENV) ? process.env.TASK_ENV : 'unknown';
@@ -192,6 +196,7 @@ async function runTask(taskId, params = {}, options = {}) {
   if (batchDeletionInProgress) throw Object.assign(new Error('采集批次正在删除，请稍后再执行任务。'), { status: 409 });
   taskId = canonicalTaskId(taskId);
   if (!definitions.has(taskId)) throw Object.assign(new Error('未知任务。'), { status: 404 });
+  if (taskId === COMPANY_INDEX_TASK_ID && options.companyIndexAccess !== companyIndexScheduleAccess) throw Object.assign(new Error('公司名称索引维护仅可由定时器执行。'), { status: 403 });
   if (getEnvironment() === 'unknown') throw Object.assign(new Error('后端 TASK_ENV 未配置为 local 或 production。'), { status: 503 });
   if (getRobotTask(taskId)) {
     params = validateRobotParams(taskId, params);
@@ -517,11 +522,12 @@ function getNextSundayMidnight() {
 
 function createTaskRecord(taskId, params, triggeredAt, triggerType) {
   const isImportYetiSchedule = taskId === 'importyeti.full-sync';
+  const isCompanyIndexSchedule = taskId === COMPANY_INDEX_TASK_ID;
   return taskLogs.createRecord({
     taskId, taskName: definitions.get(taskId).name, environment: getEnvironment(),
     ...(triggerType === 'scheduled' ? {
-      schedulerId: isImportYetiSchedule ? IMPORTYETI_SCHEDULER_ID : WEEKLY_SCHEDULER_ID,
-      ...(isImportYetiSchedule ? { intervalDays: INTERVAL_DAYS } : { cron: SCHEDULER_CRON }),
+      schedulerId: isCompanyIndexSchedule ? COMPANY_INDEX_SCHEDULER_ID : isImportYetiSchedule ? IMPORTYETI_SCHEDULER_ID : WEEKLY_SCHEDULER_ID,
+      ...(isImportYetiSchedule ? { intervalDays: INTERVAL_DAYS } : { cron: isCompanyIndexSchedule ? COMPANY_INDEX_CRON : SCHEDULER_CRON }),
     } : {}),
     timezone: SCHEDULER_TIMEZONE, triggeredAt, triggerType,
     params, status: 'pending', runId: null, startedAt: null, finishedAt: null,
@@ -630,6 +636,28 @@ function getImportYetiSchedulerStatus() {
 function shutdownSchedulers() {
   schedulerTask?.stop();
   importYetiSchedulerTask?.stop();
+  companyIndexScheduler?.stop();
+}
+
+function initializeCompanyIndexScheduler() {
+  if (companyIndexScheduler || getEnvironment() === 'unknown' || process.env.IMPORT_DATA_DISABLE_SCHEDULERS === 'true') return;
+  companyIndexScheduler = createCompanyIndexScheduler({
+    projectRoot, environment: getEnvironment(), cron,
+    getStatus: () => require('../importgenius/company-index/maintenance').getMaintenanceStatus(),
+    hasConflict: () => activeRunId || (batchDeletionInProgress ? 'batch-deletion' : null),
+    async start(params, onStart) {
+      const run = await runTask(COMPANY_INDEX_TASK_ID, params, { scheduled: true, schedulerId: COMPANY_INDEX_SCHEDULER_ID, companyIndexAccess: companyIndexScheduleAccess });
+      onStart(run.runId);
+      return run.finishedAt ? run : waitForRun(COMPANY_INDEX_TASK_ID, run.runId);
+    },
+    async logSkip(params, blockedByRunId, message, status = 'skipped') {
+      const record = await createTaskRecord(COMPANY_INDEX_TASK_ID, params, new Date().toISOString(), 'scheduled');
+      const conflict = blockedByRunId ? ` 当前运行 ID ${blockedByRunId}。` : '';
+      await record.append('stderr', `[task-runner][${status === 'failed' ? '失败' : '跳过'}] ${message}${conflict}\n`);
+      await record.update({ status, finishedAt: new Date().toISOString(), error: message, blockedByRunId });
+      await record.flush();
+    },
+  });
 }
 
 function initializeScheduler() {
@@ -681,11 +709,18 @@ function initializeScheduler() {
     }
   }, { scheduled: schedulerEnabled, timezone: SCHEDULER_TIMEZONE });
   initializeImportYetiScheduler();
+  initializeCompanyIndexScheduler();
 }
 
 function setScheduler(action, schedulerId = WEEKLY_SCHEDULER_ID) {
   if (!['start', 'stop'].includes(action)) throw Object.assign(new Error('操作仅支持 start 或 stop。'), { status: 400 });
-  if (![WEEKLY_SCHEDULER_ID, IMPORTYETI_SCHEDULER_ID].includes(schedulerId)) throw Object.assign(new Error('未知定时任务。'), { status: 400 });
+  if (![WEEKLY_SCHEDULER_ID, IMPORTYETI_SCHEDULER_ID, COMPANY_INDEX_SCHEDULER_ID].includes(schedulerId)) throw Object.assign(new Error('未知定时任务。'), { status: 400 });
+  if (schedulerId === COMPANY_INDEX_SCHEDULER_ID) {
+    if (!companyIndexScheduler) initializeCompanyIndexScheduler();
+    if (!companyIndexScheduler) throw Object.assign(new Error('当前环境未初始化定时器。'), { status: 503 });
+    companyIndexScheduler.setEnabled(action === 'start');
+    return companyIndexScheduler.status();
+  }
   if (schedulerId === IMPORTYETI_SCHEDULER_ID) return setImportYetiScheduler(action);
   if (!schedulerTask) initializeScheduler();
   if (!schedulerTask) throw Object.assign(new Error('当前环境未初始化定时器。'), { status: 503 });
@@ -731,9 +766,9 @@ function getCatalog() {
     logDirectory: LOG_RELATIVE_DIRECTORY,
     legacyLogDirectory: LEGACY_LOG_RELATIVE_DIRECTORY,
     scheduler: getSchedulerStatus(),
-    schedulers: [getSchedulerStatus(), getImportYetiSchedulerStatus()],
+    schedulers: [getSchedulerStatus(), getImportYetiSchedulerStatus(), ...(companyIndexScheduler ? [companyIndexScheduler.status()] : [])],
     robot: robotCatalog.robot,
-    tasks: [...TASKS, ...robotCatalog.tasks].map(task => ({
+    tasks: [...TASKS, ...robotCatalog.tasks].filter(task => task.id !== COMPANY_INDEX_TASK_ID).map(task => ({
       ...task,
       latestRun: latestRunByTask.has(task.id) ? summarize(runs.get(latestRunByTask.get(task.id))) : null,
     })),

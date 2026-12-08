@@ -14,10 +14,11 @@ async function consumeSelection(taskId, previewId, runId, store = storage()) {
   return store.consumePreview(previewId, runId);
 }
 
-async function finishProgress(run, store = storage()) {
+async function finishProgress(run, store) {
   if (!run.robotProgressExpected) return;
   try {
-    await store.finishRun(run.runId, {
+    const activeStore = store || storage();
+    await activeStore.finishRun(run.runId, {
       status: run.status === 'success' ? 'completed' : run.status === 'stopped' ? 'stopped' : 'interrupted',
       reason: run.status === 'success' ? '' : run.status === 'stopped' ? '任务进程已停止' : '任务进程异常退出；提交阶段记录须核对',
     });

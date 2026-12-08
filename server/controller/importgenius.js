@@ -50,6 +50,19 @@ function buildFullTextQuery(value) {
   return tokens.slice(0, 8).map(token => `+${token}*`).join(' ');
 }
 
+function buildCompanyPattern(value) {
+  const tokens = String(value || '').match(/[\p{L}\p{N}]+/gu) || [];
+  if (Array.from(tokens.join('')).length < 2) throw Object.assign(new Error('关键词至少需要两个字母或数字。'), { status: 400 });
+  return `%${tokens.join('%')}%`;
+}
+
+function companyIndexToken(keyword) {
+  const tokens = String(keyword || '').match(/[\p{L}\p{N}]+/gu) || [];
+  // A token containing non-ASCII characters can compare equal to a different
+  // sequence under MySQL collations. Only ASCII candidates are used for FTS.
+  return tokens.filter(token => /^[a-z0-9]{2,}$/i.test(token)).sort((a, b) => b.length - a.length)[0] || null;
+}
+
 function validCompanyId(value) {
   const id = String(value ?? '');
   return /^[1-9]\d{0,19}$/.test(id) && BigInt(id) <= 18446744073709551615n &&
@@ -83,6 +96,7 @@ async function getImportgenius(ctx) {
     if (country && !COUNTRIES.has(country)) throw Object.assign(new Error('国家参数无效。'), { status: 400 });
     const keyword = String(ctx.query.keyword || '').trim();
     if (keyword.length > 120) throw Object.assign(new Error('关键词不能超过 120 个字符。'), { status: 400 });
+    const companyPattern = keyword ? buildCompanyPattern(keyword) : null;
     const hs6 = String(ctx.query.hs6 || '').trim();
     const hsStatus = String(ctx.query.hsStatus || '').trim();
     if (hs6 && !/^\d{6}$/.test(hs6)) throw Object.assign(new Error('HS 编码须为六位数字，保留前导零。'), { status: 400 });
@@ -121,6 +135,8 @@ async function getImportgenius(ctx) {
       }
     }
     let useFullTextSearch = false;
+    let searchParams = [];
+    let companySearchSql = '';
     if (country) {
       conditions.push('i.country = ?');
       params.push(country);
@@ -128,13 +144,26 @@ async function getImportgenius(ctx) {
     if (keyword) {
       useFullTextSearch = await hasFullTextIndex();
       if (useFullTextSearch) {
-        conditions.push('MATCH(igs.product_description) AGAINST (? IN BOOLEAN MODE)');
-        params.push(buildFullTextQuery(keyword));
+        const token = companyIndexToken(keyword);
+        const indexStatus = token ? await require('../../importgenius/company-index/maintenance').getMaintenanceStatus() : null;
+        const countryClause = country ? ' AND c.country = ?' : '';
+        if (token && indexStatus?.complete) {
+          companySearchSql = `SELECT ci.importgenius_id AS id FROM ig_company_search ci
+            STRAIGHT_JOIN importgenius c ON c.id = ci.importgenius_id
+            WHERE ci.has_non_ascii = 0 AND MATCH(ci.company) AGAINST (? IN BOOLEAN MODE) AND c.company LIKE ?${countryClause}
+            UNION SELECT ci.importgenius_id AS id FROM ig_company_search ci
+            STRAIGHT_JOIN importgenius c ON c.id = ci.importgenius_id
+            WHERE ci.has_non_ascii = 1 AND c.company LIKE ?${countryClause}`;
+          searchParams = [buildFullTextQuery(keyword), `+${token}`, companyPattern, ...(country ? [country] : []), companyPattern, ...(country ? [country] : [])];
+        } else {
+          companySearchSql = `SELECT id FROM importgenius WHERE company LIKE ?${country ? ' AND country = ?' : ''}`;
+          searchParams = [buildFullTextQuery(keyword), companyPattern, ...(country ? [country] : [])];
+        }
       } else {
         // Keep keyword searches available while the side table is being built.
-        // This uses the pre-indexed source column and may be slower on large datasets.
-        conditions.push('i.product_description_generated LIKE ?');
-        params.push(`%${keyword}%`);
+        // This scans the source columns and may be slower on large datasets.
+        conditions.push('(i.company LIKE ? OR i.product_description_generated LIKE ?)');
+        params.push(companyPattern, `%${keyword}%`);
       }
     }
     if (ctx.query.mostRecentDate) {
@@ -163,10 +192,14 @@ async function getImportgenius(ctx) {
       }
     }
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-    const searchJoin = useFullTextSearch ? 'INNER JOIN importgenius_search igs ON igs.importgenius_id = i.id' : '';
+    const fromClause = useFullTextSearch
+      ? `(SELECT importgenius_id AS id FROM importgenius_search WHERE MATCH(product_description) AGAINST (? IN BOOLEAN MODE)
+          UNION ${companySearchSql}) candidates
+          STRAIGHT_JOIN importgenius i ON i.id = candidates.id`
+      : 'importgenius i';
     const [countRows] = await pool.execute(
-      `SELECT COUNT(*) AS total FROM importgenius i ${searchJoin} ${filterWhere}`,
-      filterParams
+      `SELECT COUNT(*) AS total FROM ${fromClause} ${filterWhere}`,
+      [...searchParams, ...filterParams]
     );
     const total = Number(countRows[0]?.total || 0);
     const totalPages = Math.ceil(total / pageSize);
@@ -175,10 +208,10 @@ async function getImportgenius(ctx) {
     const paginationSql = cursor ? `LIMIT ${pageSize + 1}` : `LIMIT ${pageSize + 1} OFFSET ${offset}`;
     const [rows] = await pool.execute(
       `SELECT CAST(i.id AS CHAR) AS id, i.mostRecentDate, ${creationTimeAvailable ? 'i.createdAt' : 'NULL AS createdAt'}, i.company, i.contactInfo, i.totalShipments, i.url, i.country, i.isTarget, i.raw
-       FROM importgenius i ${searchJoin} ${where}
+       FROM ${fromClause} ${where}
        ORDER BY i.mostRecentDate DESC, i.id DESC
        ${paginationSql}`,
-      params
+      [...searchParams, ...params]
     );
     const hasMore = rows.length > pageSize;
     const data = hasMore ? rows.slice(0, pageSize) : rows;

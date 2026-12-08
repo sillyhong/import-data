@@ -28,11 +28,19 @@
 
 当前环境的外部标准变量优先于所选文件；所选文件内标准键优先于兼容的旧 `IMPORTGENIUS_DB_*` / `IMPORTGENIUS_LOCAL_DB_*` 键。生产不读取本地文件，也不从进程环境的 `*_LOCAL_DB_*` 回退。生产文件缺失时，完整的外部 `IMPORTGENIUS_PRODUCTION_DB_*` 配置仍可使用。读取配置不会批量修改 `process.env`；未知环境或缺少必要连接项会报错。详见项目根目录 [config/README.md](../config/README.md)。
 
-本地 API 使用 `npm run server:dev`，生产使用 `npm run server`（脚本设置 `TASK_ENV=production`、`NODE_ENV=production`）。生产任务启动、终止和定时器控制保留页面确认，不要求 `TASK_CONTROL_TOKEN`。
+本地 API 使用 `npm run server:dev`，生产使用 `npm run server`（脚本设置 `TASK_ENV=production`、`NODE_ENV=production`）。生产任务启动、终止和定时器控制保留页面确认，不要求 `TASK_CONTROL_TOKEN`；访问分析汇总需要该令牌，页面仅在内存中使用，不写入浏览器存储。
 
 启动读取只允许令牌这一个键，不从 `.prod.importyeti` 读取令牌，也不会将数据库键、`TASK_ENV` 或 `NODE_ENV` 从文件加载到全局环境。`npm run start:all:dev` 和 `npm run start:all:prod` 可分别启动 React 开发服务器及对应环境 API，用于本机联调。生产 API 单实例运行，并自动启用周日 00:00（Asia/Shanghai）定时采集。
 
 数据库配置修改后，重启后端或重新运行 CLI；已有连接池不会热切换到新数据库。
+
+## 网站访问分析
+
+访问分析页面展示 PV、UV、每日趋势、热门页面、来源域名和设备类型。API 启动时先读取已有 access log；之后使用文件系统变更监听，在 Nginx 写入或轮转日志时增量入库，不按分钟轮询。完整页面加载由 Nginx 页面请求记录（包括关闭 JavaScript 时的首次访问）；Import Data /app 与 xyglassaccessories.com 的 Next.js 公共站只通过轻量 /api/analytics/page-view?path=... 补充客户端路由切换，避免首次页面重复计数。历史回填从普通页面请求重建历史页面浏览，旧日志无法恢复过去的客户端路由跳转。静态资源、API、socket 和常见爬虫请求会过滤。PV 计算 GET 页面成功响应及 304 缓存命中，不将 HEAD 探测或 3xx 跳转重复计数；页面路径只保留已知 /app 模块及公开内容页，其他路径归并到 /other；来源仅保留注册域名，不保存带个人标识的任意子域名。
+
+在 config/.env.importgenius 或 config/.prod.importgenius 配置 IMPORTGENIUS_ANALYTICS_ACCESS_LOG。服务器当前共享日志是 /var/log/nginx/access.log，默认 combined 格式不含 Host，因此旧日志只能近似回填，且无法恢复 SPA 内部跳转，历史 PV 会低估客户端页面导航。未来建议在两个域名 server block 中切换为独立日志 /var/log/nginx/xyglassaccessories.com.access.log，使用 [Nginx 配置示例](../docs/website-analytics-nginx.conf.example) 在 combined 行末记录 $http_host；采集器只接受 xyglassaccessories.com、www.xyglassaccessories.com（含合法端口），未来数据即可按域名隔离。若生产配置已指向新的专属日志，单次历史导入时通过命令环境变量临时指定旧共享日志：TASK_ENV=production IMPORTGENIUS_ANALYTICS_ACCESS_LOG=/var/log/nginx/access.log node scripts/import-nginx-analytics-history.js。脚本逐个预检非空日志，再按检查点导入。多层反向代理前还需正确配置 Nginx trusted real-IP，UV 才能使用真实客户端地址。
+
+数据只保留页面路由，不保存查询参数、完整 Referer 或原始 User-Agent。数据库不保存原始 IP，而用数据库内生成的 HMAC 密钥生成稳定访客摘要；UV 是按 IP 去重的近似值，同一 NAT 出口下多人会合并。常见爬虫 User-Agent 会过滤。采集器首次运行会自动创建 `website_analytics_*` 表，DDL 也记录在 [003_website_analytics.sql](database/migrations/003_website_analytics.sql)；访问分析记录保存在当前 ImportGenius 数据库。
 
 ## 初始化数据库
 
@@ -147,3 +155,9 @@ npm run build
 初始化 SQL 不会在回填前建立全文索引，避免百万级数据回填时增加持续的索引维护开销。回填完成后再次执行 `init.sql`，也会补建缺失的全文索引。已有主表的索引不会被 `CREATE TABLE IF NOT EXISTS` 修改，应通过任务页面检查和补齐。
 
 生产数据库连接信息读取 `config/.prod.importgenius`，也可由部署环境变量 `IMPORTGENIUS_PRODUCTION_DB_*` 覆盖；真实配置文件已忽略 Git，不提交账号或密码。
+
+## 公司名称搜索索引
+
+公司名称和商品描述共用关键词；关键词需包含至少两个字母或数字，标点不计入长度。公司名称保留不区分分隔符的顺序模糊匹配和准确总数，商品描述仍使用现有全文搜索。
+
+生产环境默认启用“ImportGenius 公司名称索引维护”定时任务：每天北京时间 02:00–05:00 分批回填，保存断点；窗口开始时已有任务运行则当日跳过。完成覆盖与同步校验后自动启用索引；在此之前，以及索引或触发器不可用时，自动回退原查询。页面“定时任务”可查看状态、启停定时器和查看维护日志。本地默认关闭。索引同步使用数据库触发器，MySQL 用户需有建表、建索引和创建触发器的权限，且 `ngram_token_size` 必须为 2；维护需要额外磁盘和数据库 I/O。

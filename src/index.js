@@ -9,6 +9,7 @@ import Importyeti from './Importyeti';
 import TaskRunner from './TaskRunner';
 import RobotTasks from './RobotTasks';
 import SchedulerLogs from './SchedulerLogs';
+import Analytics from './Analytics';
 import AppLayout from './AppLayout';
 import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
 import reportWebVitals from './reportWebVitals';
@@ -27,6 +28,7 @@ root.render(
         <Route path="robot-tasks" element={<RobotTasks />} />
         <Route path="scheduler-logs" element={<SchedulerLogs />} />
         <Route path="task-logs" element={<SchedulerLogs />} />
+        <Route path="analytics" element={<Analytics />} />
       </Route>
     </Routes>
 

@@ -6,6 +6,7 @@ const cron = require('node-cron');
 const importGeniusDb = require('../importgenius/database/db');
 const importYetiDb = require('../importyeti/database/db');
 const batchStorage = require('../importgenius/storage/batches');
+const companySchedule = require('./company-index-schedule');
 
 const TASK = 'importgenius.fetch-importers';
 const NEXT_TASK = 'importgenius.fetch-shipments';
@@ -44,7 +45,7 @@ class FakeChild extends EventEmitter {
   }
 }
 
-function harness(t, { acquireGate, acquireStarted, releaseGate, spawnError, batchError, batchGate, batchStarted } = {}) {
+function harness(t, { acquireGate, acquireStarted, releaseGate, spawnError, batchError, batchGate, batchStarted, companyScheduler } = {}) {
   const previousEnvironment = process.env.TASK_ENV;
   process.env.TASK_ENV = 'local';
   t.after(() => {
@@ -62,6 +63,7 @@ function harness(t, { acquireGate, acquireStarted, releaseGate, spawnError, batc
   });
   t.mock.method(global, 'clearTimeout', timer => { if (timer) timer.cleared = true; });
   const schedule = t.mock.method(cron, 'schedule', () => ({ start() {}, stop() {} }));
+  if (companyScheduler) t.mock.method(companySchedule, 'createCompanyIndexScheduler', companyScheduler);
   const openBatch = t.mock.method(batchStorage, 'openBatch', async () => {
     batchStarted?.resolve();
     if (batchGate) await batchGate.promise;
@@ -104,6 +106,42 @@ function harness(t, { acquireGate, acquireStarted, releaseGate, spawnError, batc
   const runner = require('./task-runner');
   return { runner, children, connections, timers, spawn, schedule, openBatch };
 }
+
+test('company index maintenance is hidden and only the scheduler can start it', async t => {
+  let schedulerOptions;
+  const { runner, children, spawn } = harness(t, { companyScheduler: options => {
+    schedulerOptions = options;
+    return { status: () => ({}), stop() {} };
+  } });
+  const taskId = 'importgenius.company-index-maintenance';
+  assert.equal(runner.getCatalog().tasks.some(task => task.id === taskId), false);
+  await assert.rejects(runner.runTask(taskId, { deadline: '2099-01-01T00:00:00.000Z' }), error => error.status === 403);
+  await assert.rejects(runner.runTask(taskId, { deadline: '2099-01-01T00:00:00.000Z' }, { scheduled: true, schedulerId: 'importgenius.company-index-nightly' }), error => error.status === 403);
+  assert.equal(spawn.mock.calls.length, 0);
+  let runId;
+  const scheduled = schedulerOptions.start({ deadline: '2026-12-08T21:00:00.000Z' }, id => { runId = id; });
+  while (!runId) await flush();
+  assert.equal(spawn.mock.calls[0].arguments[1][1], taskId);
+  assert.equal(JSON.parse(spawn.mock.calls[0].arguments[1][2]).deadline, '2026-12-08T21:00:00.000Z');
+  children[0].close(0);
+  assert.equal((await scheduled).status, 'success');
+});
+
+test('batch deletion holds the task slot and ImportGenius database lock until finished', async t => {
+  const gate = deferred();
+  const { runner, connections } = harness(t);
+  const remove = t.mock.method(batchStorage, 'deleteBatch', async () => { await gate.promise; return { batchId: '20261026/103025-a7f30001' }; });
+  const pending = runner.deleteImportGeniusBatch('usa', '20261026/103025-a7f30001');
+  await flush();
+  assert.equal(remove.mock.callCount(), 1);
+  assert.ok(connections[0].queries.some(sql => sql.includes('GET_LOCK')));
+  await assert.rejects(runner.runTask(TASK), error => error.status === 409);
+  await assert.rejects(runner.deleteImportGeniusBatch('usa', '20261026/103025-a7f30001'), error => error.status === 409);
+  gate.resolve();
+  await pending;
+  assert.ok(connections[0].queries.some(sql => sql.includes('RELEASE_LOCK')));
+  assert.equal(connections[0].releaseCount, 1);
+});
 
 test('manual stop holds the active slot and database lock until the child closes and lock release finishes', async t => {
   const releaseGate = deferred();

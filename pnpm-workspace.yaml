@@ -1,0 +1,6 @@
+storeDir: .pnpm-store
+cacheDir: .pnpm-cache/pnpm
+verifyDepsBeforeRun: error
+allowBuilds:
+  core-js: false
+  core-js-pure: false

@@ -1,8 +1,16 @@
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 const { getRobotReadTokenRequired } = require('../../config/environment');
 
 function createRobotController(dependencies = {}) {
-  const store = () => dependencies.store || require('../../my-robot/storage');
+  const store = () => {
+    if (dependencies.store) return dependencies.store;
+    if (!fs.existsSync(path.resolve(__dirname, '../../my-robot/storage/index.js'))) {
+      throw Object.assign(new Error('客户开发模块尚未部署；Import Data 采集功能不受影响。'), { status: 503 });
+    }
+    return require('../../my-robot/storage');
+  };
   const runner = () => dependencies.runner || require('../task-runner');
   const environment = () => runner().getEnvironment();
   const readTokenRequired = dependencies.readTokenRequired || getRobotReadTokenRequired;

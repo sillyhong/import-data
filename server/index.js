@@ -13,6 +13,8 @@ const tradesnsController = require('./controller/tradesns');
 const taskController = require('./controller/tasks');
 const taskLogController = require('./controller/task-logs');
 const robotController = require('./controller/robot');
+const analyticsController = require('./controller/analytics');
+const nginxAnalytics = require('./analytics/nginx-access');
 const app = new Koa(); // 创建koa应用
 const router = new Router(); // 创建路由，支持传递参数
 
@@ -52,6 +54,8 @@ router.get('/getTradesns', tradesnsController.getTradesns)
 router.get('/getImportyeti/summary', importYetiController.getImportYetiSummary)
 router.get('/getImportyeti/shipments', importYetiController.getImportYetiShipments)
 router.get('/getImportyeti/entities', importYetiController.getImportYetiEntities)
+router.get('/analytics/page-view', analyticsController.pageView)
+router.get('/analytics/summary', analyticsController.summary)
 router.get('/tasks', taskController.getTasks)
 router.get('/tasks/importgenius/batches', taskController.getImportGeniusBatches)
 router.post('/tasks/importgenius/batches/delete', taskController.deleteImportGeniusBatch)
@@ -80,6 +84,9 @@ router.get('/scheduler-logs/:id', taskLogController.getLog)
 const port = Number(process.env.PORT || 8081);
 app.listen(port, () => {
     console.log(`Import Data API started on port ${port}; task environment: ${process.env.TASK_ENV || 'unknown'}`);
+    if (!nginxAnalytics.startCollector().enabled) {
+        console.info('[web-analytics] collector is disabled; configure IMPORTGENIUS_ANALYTICS_ACCESS_LOG to enable Nginx log ingestion.');
+    }
 })
 
 app.on('error', (err) => {
