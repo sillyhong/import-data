@@ -3,6 +3,7 @@ const path = require('path');
 const database = require('../db');
 const { enqueueDirty } = require('../../hs/store');
 const { openBatch, pagePath, setPageStage } = require('../../storage/batches');
+const { getShipmentEntryId, omitInvalidEntryIds } = require('../../shipmentIdentity');
 
 const SELECT_CHUNK_SIZE = 300;
 const INSERT_CHUNK_SIZE = 25;
@@ -17,15 +18,39 @@ function parseExistingRaw(value) {
   }
 }
 
-function shipmentKey(shipment) {
+function shipmentIdentity(shipment) {
   const bill = String(shipment?.BillOfLading || '').trim();
-  const entryId = String(shipment?.EntryId ?? shipment?.EntryID ?? shipment?.entryId ?? shipment?.entry_id ?? '').trim();
+  const normalizedEntryId = getShipmentEntryId(shipment);
+  const entryId = normalizedEntryId === null ? '' : String(normalizedEntryId);
   // Some country adapters use an arrival date as the bill. Keep separate entries distinct.
   const dateLikeBill = /^\d{4}-\d{2}-\d{2}(?:[T ].*)?$/.test(bill) || (bill && bill === String(shipment?.ArrivalDate ?? shipment?.arrivalDate ?? shipment?.arrival_date ?? '').trim());
-  if (dateLikeBill && entryId) return `date-entry:${bill}:${entryId}`;
-  if (bill && !dateLikeBill && !/^(?:n\/?a|null|none|unknown|-|0)$/i.test(bill)) return `bol:${bill.toUpperCase()}`;
-  if (entryId) return `entry:${entryId}`;
-  return `raw:${stableJson(shipment || {})}`;
+  const keys = [];
+  if (bill && !/^(?:n\/?a|null|none|unknown|-|0)$/i.test(bill)) {
+    if (dateLikeBill && entryId) keys.push(`date-entry:${bill}:${entryId}`);
+    else if (!dateLikeBill) keys.push(`bol:${bill.toUpperCase()}`);
+  }
+  if (entryId) keys.push(`entry:${entryId}`);
+  return {
+    bill: bill && !dateLikeBill && !/^(?:n\/?a|null|none|unknown|-|0)$/i.test(bill) ? bill.toUpperCase() : null,
+    entryId: entryId || null,
+    keys: keys.length ? keys : [`raw:${stableJson(shipment || {})}`],
+  };
+}
+
+function indexShipmentKeys(indices, shipment, index) {
+  for (const key of shipmentIdentity(shipment).keys) {
+    if (!indices.has(key)) indices.set(key, new Set());
+    indices.get(key).add(index);
+  }
+}
+
+function assertCompatibleShipmentIdentity(existing, incoming) {
+  const left = shipmentIdentity(existing);
+  const right = shipmentIdentity(incoming);
+  if ((left.bill && right.bill && left.bill !== right.bill) ||
+      (left.entryId && right.entryId && left.entryId !== right.entryId)) {
+    throw new Error('提单标识存在冲突或歧义，已停止合并以避免覆盖。');
+  }
 }
 
 function stableJson(value) {
@@ -46,40 +71,54 @@ function mergePresent(existing, incoming) {
 
 function mergeShipmentRaw(item, existingRaw) {
   const existingShipments = Array.isArray(existingRaw.shipments) ? existingRaw.shipments : [];
-  const indices = new Map(existingShipments.map((shipment, index) => [shipmentKey(shipment), index]));
+  const indices = new Map();
+  existingShipments.forEach((shipment, index) => {
+    indexShipmentKeys(indices, shipment, index);
+  });
   const mergedShipments = [...existingShipments];
-  const newShipments = [];
+  const newShipmentIndexes = new Set();
   let revised = false;
-  for (const shipment of Array.isArray(item.shipments) ? item.shipments : []) {
-    const key = shipmentKey(shipment);
-    if (indices.has(key)) {
-      const index = indices.get(key);
+  for (const incomingShipment of Array.isArray(item.shipments) ? item.shipments : []) {
+    const shipment = omitInvalidEntryIds(incomingShipment);
+    const keys = shipmentIdentity(shipment).keys;
+    const matches = new Set(keys.flatMap(key => [...(indices.get(key) || [])]));
+    if (matches.size > 1) throw new Error('提单号与 EntryId 指向不同历史记录，已停止合并以避免重复或覆盖。');
+    let index;
+    if (matches.size === 1) {
+      [index] = matches;
       const previous = mergedShipments[index];
+      assertCompatibleShipmentIdentity(previous, shipment);
       // Public preview descriptions may be abbreviated. Never replace an
       // already collected description with one whose completeness is unknown.
-      const incoming = shipment.sourceCoverage === 'public-preview' &&
+      let incoming = shipment.sourceCoverage === 'public-preview' &&
         (Array.isArray(previous.ProductDescription) ? previous.ProductDescription.length : previous.ProductDescription)
         ? { ...shipment, ProductDescription: previous.ProductDescription } : shipment;
+      const previousIdentity = shipmentIdentity(previous);
+      const incomingIdentity = shipmentIdentity(incoming);
+      if (previousIdentity.bill && !incomingIdentity.bill && incomingIdentity.entryId) {
+        incoming = { ...incoming, BillOfLading: previous.BillOfLading };
+      }
       const merged = mergePresent(previous, incoming);
       if (stableJson(merged) !== stableJson(mergedShipments[index])) {
         mergedShipments[index] = merged;
         revised = true;
       }
     } else {
-      indices.set(key, mergedShipments.length);
+      index = mergedShipments.length;
       mergedShipments.push(shipment);
-      newShipments.push(key);
+      newShipmentIndexes.add(index);
     }
+    indexShipmentKeys(indices, mergedShipments[index], index);
+    indexShipmentKeys(indices, shipment, index);
   }
-  const newKeys = new Set(newShipments);
   const merged = mergePresent(existingRaw, item);
   if (existingRaw.totalShipments != null || item.totalShipments != null) merged.totalShipments = Math.max(Number(existingRaw.totalShipments || 0), Number(item.totalShipments || 0));
   if (existingRaw.mostRecentDate && (!item.mostRecentDate || String(existingRaw.mostRecentDate) > String(item.mostRecentDate))) merged.mostRecentDate = existingRaw.mostRecentDate;
   const result = { ...merged, shipments: [
-    ...mergedShipments.filter(shipment => newKeys.has(shipmentKey(shipment))),
-    ...mergedShipments.filter(shipment => !newKeys.has(shipmentKey(shipment))),
+    ...mergedShipments.filter((_, index) => newShipmentIndexes.has(index)),
+    ...mergedShipments.filter((_, index) => !newShipmentIndexes.has(index)),
   ] };
-  if (!newShipments.length && !revised && stableJson(result) === stableJson(existingRaw)) return null;
+  if (!newShipmentIndexes.size && !revised && stableJson(result) === stableJson(existingRaw)) return null;
   return JSON.stringify(result);
 }
 

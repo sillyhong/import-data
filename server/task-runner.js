@@ -44,6 +44,7 @@ const definitions = new Map([...TASKS, ...getRobotTasks()].map(task => [task.id,
 const runs = new Map();
 const latestRunByTask = new Map();
 let activeRunId = null;
+let batchDeletionInProgress = false;
 let schedulerTask = null;
 let schedulerEnabled = false;
 let schedulerRunId = null;
@@ -188,6 +189,7 @@ async function releaseTaskLocks(locks = []) {
 }
 
 async function runTask(taskId, params = {}, options = {}) {
+  if (batchDeletionInProgress) throw Object.assign(new Error('采集批次正在删除，请稍后再执行任务。'), { status: 409 });
   taskId = canonicalTaskId(taskId);
   if (!definitions.has(taskId)) throw Object.assign(new Error('未知任务。'), { status: 404 });
   if (getEnvironment() === 'unknown') throw Object.assign(new Error('后端 TASK_ENV 未配置为 local 或 production。'), { status: 503 });
@@ -385,6 +387,19 @@ async function runTask(taskId, params = {}, options = {}) {
     finishRun(run).catch(finishError => console.error('[task-runner] finish failed:', finishError.message));
   });
   return summarize(run);
+}
+
+async function deleteImportGeniusBatch(country, batchId) {
+  if (activeRunId || batchDeletionInProgress) throw Object.assign(new Error('当前有任务运行或批次删除进行中，请稍后再试。'), { status: 409 });
+  batchDeletionInProgress = true;
+  let locks = [];
+  try {
+    locks = await acquireTaskLocks('importgenius.fetch-importers');
+    return await batchStorage.deleteBatch(country, batchId, { environment: getEnvironment() });
+  } finally {
+    await releaseTaskLocks(locks);
+    batchDeletionInProgress = false;
+  }
 }
 
 async function finishRun(run) {
@@ -745,4 +760,4 @@ function isWriteEnvironmentConfigured() {
 
 initializeScheduler();
 
-module.exports = { getCatalog, getRun, runTask, stopTask, waitForRun, setScheduler, shutdownSchedulers, getEnvironment, isWriteEnvironmentConfigured };
+module.exports = { getCatalog, getRun, runTask, stopTask, waitForRun, setScheduler, shutdownSchedulers, getEnvironment, isWriteEnvironmentConfigured, deleteImportGeniusBatch };

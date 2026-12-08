@@ -15,6 +15,11 @@ export const getTaskCatalog = () => request('/tasks');
 
 export const getImportGeniusBatches = country => request(`/tasks/importgenius/batches?country=${encodeURIComponent(country)}`);
 
+export const deleteImportGeniusBatch = (country, batchId) => request('/tasks/importgenius/batches/delete', {
+  method: 'POST',
+  body: JSON.stringify({ country, batchId, confirmed: true }),
+});
+
 export const runTask = (taskId, params) => request(`/tasks/${encodeURIComponent(taskId)}/run`, {
   method: 'POST',
   body: JSON.stringify(params || {}),

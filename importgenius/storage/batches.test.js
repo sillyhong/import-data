@@ -4,7 +4,8 @@ const fs = require('fs/promises');
 const os = require('os');
 const path = require('path');
 const {
-  createBatchId, validateBatchId, createBatch, openBatch, pagePath, setPageStage, listBatches,
+  createBatchId, validateBatchId, createBatch, openBatch, deleteBatch, pagePath, setPageStage, listBatches,
+  countryDirectoryExists,
 } = require('./batches');
 
 const FIRST = '20261026/103025-a7f30001';
@@ -16,6 +17,20 @@ async function fixture(t) {
   return { directory, dataRoot: path.join(directory, 'data'), environment: 'local' };
 }
 
+test('delete removes only the selected batch and rejects legacy, other environments and traversal', async t => {
+  const options = await fixture(t);
+  const first = await createBatch('usa', [1], { ...options, batchId: FIRST });
+  const second = await createBatch('usa', [1], { ...options, batchId: SECOND });
+  await fs.writeFile(pagePath(first, 1), '[]');
+  await assert.rejects(deleteBatch('usa', FIRST, { ...options, environment: 'production' }), { status: 409 });
+  await assert.rejects(deleteBatch('usa', 'legacy', options), { status: 400 });
+  await assert.rejects(deleteBatch('usa', '../other', options), { status: 400 });
+  await deleteBatch('usa', FIRST, options);
+  await assert.rejects(fs.stat(first.directory), { code: 'ENOENT' });
+  assert.equal((await fs.stat(second.directory)).isDirectory(), true);
+  await assert.rejects(deleteBatch('usa', FIRST, options), { status: 404 });
+});
+
 test('batch IDs use Shanghai date and unique same-second suffixes', () => {
   const date = new Date('2026-10-25T16:00:00Z');
   const first = createBatchId(date);
@@ -25,6 +40,18 @@ test('batch IDs use Shanghai date and unique same-second suffixes', () => {
   assert.equal(validateBatchId(first), first);
   assert.equal(validateBatchId('legacy'), 'legacy');
   assert.throws(() => createBatchId(new Date('invalid')), { status: 400 });
+});
+
+test('country directory status distinguishes a missing folder and openBatch explains stale selections', async t => {
+  const options = await fixture(t);
+  assert.equal(await countryDirectoryExists('india', options), false);
+  await fs.mkdir(path.join(options.dataRoot, 'india'), { recursive: true });
+  assert.equal(await countryDirectoryExists('india', options), true);
+  await assert.rejects(
+    openBatch('india', FIRST, options),
+    error => error.status === 404 && error.message.includes(`importer/india/${FIRST}`) && /刷新批次下拉/.test(error.message),
+  );
+  await assert.rejects(countryDirectoryExists('../india', options), { status: 400 });
 });
 
 test('batch IDs reject traversal and invalid calendar dates or times', () => {
@@ -130,7 +157,7 @@ test('legacy batches list file names without parsing data or inventing capture d
   assert.equal(summary.createdAt, null);
 });
 
-test('batch summaries filter environments and skip damaged manifests with a diagnostic', async t => {
+test('batch summaries filter environments but expose damaged batches so they can be removed', async t => {
   const options = await fixture(t);
   const first = await createBatch('usa', [1, 2], { ...options, batchId: FIRST });
   await setPageStage(first, 1, 'list', 'success', { count: 91 });
@@ -138,14 +165,27 @@ test('batch summaries filter environments and skip damaged manifests with a diag
   const brokenId = '20261027/103025-a7f30003';
   const broken = await createBatch('usa', [1], { ...options, batchId: brokenId });
   await fs.writeFile(path.join(broken.directory, 'manifest.json'), '{');
+  const missingManifestId = '20261028/103025-a7f30004';
+  const missingManifest = await createBatch('usa', [1], { ...options, batchId: missingManifestId });
+  await fs.rm(path.join(missingManifest.directory, 'manifest.json'));
   const warnings = [];
   t.mock.method(console, 'warn', value => warnings.push(value));
   const summaries = await listBatches('usa', options);
-  assert.equal(summaries.length, 1);
-  assert.equal(summaries[0].batchId, FIRST);
-  assert.equal(summaries[0].totalPages, 2);
-  assert.deepEqual(summaries[0].progress, { list: 1, details: 0, import: 0 });
+  assert.equal(summaries.length, 3);
+  const valid = summaries.find(item => item.batchId === FIRST);
+  assert.equal(valid.totalPages, 2);
+  assert.deepEqual(valid.progress, { list: 1, details: 0, import: 0 });
+  for (const batchId of [brokenId, missingManifestId]) {
+    const unavailable = summaries.find(item => item.batchId === batchId);
+    assert.equal(unavailable.unavailable, true);
+    assert.equal(unavailable.folderExists, true);
+  }
   assert.ok(warnings.some(warning => warning.includes(brokenId)));
+  assert.ok(warnings.some(warning => warning.includes(missingManifestId)));
+  await deleteBatch('usa', brokenId, options);
+  await deleteBatch('usa', missingManifestId, options);
+  await assert.rejects(fs.stat(broken.directory), { code: 'ENOENT' });
+  await assert.rejects(fs.stat(missingManifest.directory), { code: 'ENOENT' });
 });
 
 test('paths reject traversal, symlink country roots, date folders and page files', async t => {

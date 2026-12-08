@@ -85,8 +85,8 @@ async function fetchProfileShipments(country, item, options = {}) {
   try {
     nuxtData = parseNuxtPage(response.data, response);
   } catch (error) {
-    if (error.code !== PAGE_ERROR_CODES.MISSING || country !== 'usa' || !cheerio.load(response.data)('astro-island').length) throw error;
-    return normalizeShipments(parseAstroShipments(response.data, url));
+    if (error.code !== PAGE_ERROR_CODES.MISSING || !cheerio.load(response.data)('astro-island').length) throw error;
+    return normalizeShipments(parseAstroShipments(response.data, url, country));
   }
   let shipments = nuxtData?.state?.profile?.shipments?.[0]?.shipments;
   if (!Array.isArray(shipments)) {

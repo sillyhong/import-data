@@ -94,8 +94,8 @@ async function scrapePage(country, pageNumber, options = {}) {
       const countryKey = countryMap[country] || country;
       items = nuxtData?.state?.tradebase?.traders?.[countryKey]?.importers?.[pageNumber];
     } catch (error) {
-      if (error.code !== PAGE_ERROR_CODES.MISSING || country !== 'usa' || !cheerio.load(response.data)('#latest-importers').length) throw error;
-      items = parseAstroImporters(response.data);
+      if (error.code !== PAGE_ERROR_CODES.MISSING || !cheerio.load(response.data)('#latest-importers').length) throw error;
+      items = parseAstroImporters(response.data, country);
     }
     const normalized = normalizeImporterItems(items);
     const filePath = pagePath(batch, pageNumber);
