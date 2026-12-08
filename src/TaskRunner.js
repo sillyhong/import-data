@@ -180,6 +180,7 @@ function TaskRunner() {
   const [taskLogRetentionDays, setTaskLogRetentionDays] = useState(30);
   const [inspectedTaskId, setInspectedTaskId] = useState('');
   const [inspectedRun, setInspectedRun] = useState(null);
+  const logSectionRef = useRef(null);
   const [pendingAction, setPendingAction] = useState(null);
   const [productionConfirmed, setProductionConfirmed] = useState(false);
   const [activeSection, setActiveSection] = useState('importgenius');
@@ -552,7 +553,7 @@ function TaskRunner() {
                 </Button>
                 {isLogCleanup && <Button><Link to="/app/task-logs">查看历史日志</Link></Button>}
                 {run?.logId && <Button><Link to={`/app/task-logs?logId=${encodeURIComponent(run.logId)}`}>历史详情</Link></Button>}
-                {run && <Button onClick={() => { setInspectedTaskId(task.id); setInspectedRun(run); }}>{isLogCleanup ? '查看清理日志' : '查看运行日志'}</Button>}
+                {run && <Button onClick={() => { setInspectedTaskId(task.id); setInspectedRun(run); logSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' }); }}>{isLogCleanup ? '查看清理日志' : '查看运行日志'}</Button>}
               </div>
             </Card>
           </Col>
@@ -821,6 +822,7 @@ function TaskRunner() {
         <Tabs.TabPane tab={<span><ClockCircleOutlined /> 定时任务</span>} key="scheduler">
           {schedulers.map(scheduler => {
             const isImportYeti = scheduler.id === 'importyeti.every-four-days';
+            const isCompanyIndex = scheduler.id === 'importgenius.company-index-nightly';
             const schedulerName = scheduler.name || (isImportYeti ? 'ImportYeti 全流程采集' : 'ImportGenius 周采集');
             const action = scheduler.enabled ? 'stop' : 'start';
             const actionLabel = scheduler.enabled ? '停止定时任务' : '启动定时任务';
@@ -830,10 +832,16 @@ function TaskRunner() {
                   <div>
                     <Text className="task-section-eyebrow">SCHEDULER</Text>
                     <div className="task-card-title">{schedulerName}</div>
-                    <Text type="secondary">{isImportYeti ? '每隔 4 天 00:00' : '每周日 00:00'} · Asia/Shanghai · 生产默认启用，本地默认关闭</Text>
+                    <Text type="secondary">{isCompanyIndex ? '每日 02:00–05:00' : isImportYeti ? '每隔 4 天 00:00' : '每周日 00:00'} · Asia/Shanghai · 生产默认启用，本地默认关闭</Text>
                     <div className="task-scheduler-notes">
                       <div><Text type="secondary">每项定时任务独立启停，使用固定计划参数，不读取手动任务参数。</Text></div>
-                      {isImportYeti ? (
+                      {isCompanyIndex ? (
+                        <>
+                          <div><Text type="secondary">在维护窗口分批回填公司索引并保存断点；完成校验后不再启动回填任务。</Text></div>
+                          <div><Text type="secondary">窗口开始时已有任务执行则跳过本日，不会终止采集；索引创建一旦开始可能超过窗口。</Text></div>
+                          <div><Text type="secondary">索引状态：{scheduler.complete ? '已完成' : '未完成或尚未检查'}</Text></div>
+                        </>
+                      ) : isImportYeti ? (
                         <>
                           <div><Text type="secondary">创建缺失表及索引 → 将至少 4 天前完成的档案重新排队 → 采集公司、供应商、贸易关系及页面可见提单并写入 MySQL → 输出概况。</Text></div>
                           <div><Text type="secondary">每轮最多 {scheduler.params?.maxTargets ?? 100} 个档案，深度 {scheduler.params?.maxDepth ?? 2}，请求间隔 {(scheduler.params?.delayMs ?? 3000) / 1000} 秒；重试普通失败，不自动重试受限目标。ImportInfo 补充请单独执行，留空链接可自动批量查找。</Text></div>
@@ -862,6 +870,8 @@ function TaskRunner() {
                   <Button type={scheduler.enabled ? 'default' : 'primary'} aria-label={`${actionLabel}：${schedulerName}`} disabled={environment === 'unknown'} onClick={() => requestAction({ type: 'scheduler', schedulerId: scheduler.id, schedulerName, action, label: `${actionLabel}：${schedulerName}` })}>
                     {actionLabel}
                   </Button>
+                  {isCompanyIndex && scheduler.running && scheduler.activeRunId && <Button danger onClick={() => requestAction({ type: 'stop', taskId: scheduler.taskId, runId: scheduler.activeRunId, label: `终止：${schedulerName}` })}>终止当前维护</Button>}
+                  {isCompanyIndex && <Button><Link to="/app/task-logs">查看维护日志</Link></Button>}
                   {running && <Tag color="processing">当前有任务执行中 · {catalog?.activeRunId}</Tag>}
                 </div>
               </Card>
@@ -874,6 +884,7 @@ function TaskRunner() {
         </Tabs.TabPane>
       </Tabs>
 
+      <div ref={logSectionRef} className="task-log-anchor">
       <Card className="task-log-card" bordered={false}>
         <div className="task-card-heading">
           <div><Text className="task-section-eyebrow">LATEST RUN</Text><div className="task-card-title">运行详情与日志</div></div>
@@ -902,6 +913,7 @@ function TaskRunner() {
           </>
         )}
       </Card>
+      </div>
 
       <Modal
         className="task-batch-delete-modal"

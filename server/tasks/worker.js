@@ -26,6 +26,11 @@ function requireCountry(value) {
 }
 
 async function run(taskId, params) {
+  if (taskId === 'importgenius.company-index-maintenance') {
+    const result = await require('../../importgenius/company-index/maintenance').runMaintenance({ deadline: params.deadline });
+    console.log(JSON.stringify(result));
+    return result;
+  }
   if (taskId === 'lead.enrich-pilot') {
     return require('../enrichment/bridge').runPilot(params);
   }

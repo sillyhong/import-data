@@ -36,7 +36,7 @@ control_dir="$root/scripts"
 if (( ! prepare_only )); then
   control_commit=$(git -C "$root" rev-parse --verify HEAD^{commit})
   mkdir -p "$tmp/control/scripts"
-  for tool in deploy.sh deploy-remote.sh deploy-db-backup.js deploy-prepare-merge.sh deploy-check-builds.js; do
+  for tool in deploy.sh deploy-remote.sh deploy-prepare-merge.sh deploy-check-builds.js; do
     if ! git -C "$root" show "$control_commit:scripts/$tool" > "$tmp/control/scripts/$tool" 2>/dev/null ||
        ! cmp -s "$tmp/control/scripts/$tool" "$root/scripts/$tool"; then
       echo "部署工具 scripts/$tool 未提交或与当前提交不一致，已在连接服务器前停止。" >&2
@@ -94,7 +94,7 @@ COPYFILE_DISABLE=1 tar -czf "$tmp/build.tar.gz" -C "$tmp/source/build" .
 if (( prepare_only )); then echo "构建检查成功：${commit}；未连接生产服务器。"; exit 0; fi
 remote_stage=$(ssh "${ssh_opts[@]}" -p "$port" "$user@$host" 'umask 077; mktemp -d /tmp/import-data-deploy.XXXXXXXX')
 [[ "$remote_stage" =~ ^/tmp/import-data-deploy\.[A-Za-z0-9]+$ ]] || { echo '无法创建安全的服务器临时目录。' >&2; exit 1; }
-scp "${ssh_opts[@]}" -P "$port" "$tmp/source.bundle" "$tmp/build.tar.gz" "$control_dir/deploy-db-backup.js" "$control_dir/deploy-check-builds.js" "$user@$host:$remote_stage/"
+scp "${ssh_opts[@]}" -P "$port" "$tmp/source.bundle" "$tmp/build.tar.gz" "$control_dir/deploy-check-builds.js" "$user@$host:$remote_stage/"
 remote_started=1
 ssh "${ssh_opts[@]}" -p "$port" "$user@$host" "bash -s -- '$remote_stage' '$commit'" < "$control_dir/deploy-remote.sh"
 remote_stage=''

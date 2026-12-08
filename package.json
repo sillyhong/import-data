@@ -5,6 +5,7 @@
   "homepage": "app",
   "proxy": "http://localhost:8081",
   "dependencies": {
+    "@ant-design/icons": "4.8.3",
     "@testing-library/jest-dom": "^5.16.5",
     "@testing-library/react": "^13.4.0",
     "@testing-library/user-event": "^13.5.0",
@@ -75,5 +76,10 @@
     "nodemon": "^2.0.20",
     "react-bootstrap": "^2.7.0",
     "react-router-dom": "^6.7.0"
-  }
+  },
+  "engines": {
+    "node": "24.23.0",
+    "pnpm": "11.29.0"
+  },
+  "packageManager": "pnpm@11.29.0"
 }

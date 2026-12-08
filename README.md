@@ -32,6 +32,8 @@ PC 默认保留原有展开侧栏和表格布局，可点击侧栏“工作空�
 
 ImportGenius 新采集按 `importgenius/data/importer/<国家>/<上海日期>/<时间-唯一标识>/<页码>.json` 保存，同日多次执行也互不覆盖。任务页可选择“新建采集”或“续跑已有批次”；详情和入库必须选择来源批次，完整流程与周采集自动贯穿同一批次。`manifest.json` 保存列表、详情和入库进度；续跑不会刷新已保存列表，新批次重新抓取当前详情。旧平铺 JSON 以 `legacy` 继续处理。CLI 新采集需指定 `--pages`，续跑用 `--batch <批次ID>`，不选批次会创建新采集；历史快照不再支持 `--cleanup` 自动删除。详细目录、命令及兼容规则见 [ImportGenius 采集批次说明](importgenius/README.md#一键抓取与入库)。
 
+任务页可选择已有批次后点击“删除选中批次”，在弹窗确认后永久删除该批次目录及其文件；已入库的数据和任务日志保留。删除期间使用 ImportGenius 数据库任务锁，运行中的任务会阻止删除；历史未分批数据 `legacy` 没有单独目录，不支持此操作。
+
 #### ImportGenius 公司商品 HS 画像
 
 `/app/importgenius` 支持按 HS 六位编码与画像状态筛选，并查看每家公司多个编码、独立提单支持数、原始描述及官方定义来源。任务中心先同步官方税则，再执行“分析公司商品 HS 编码（继续 200 家）”；重复执行继续扫描，CLI `npm run importgenius:hs:production -- classify --all` 可明确遍历全库。复用现有数据库配置，未知与待核对项保留，不把推断称为申报结果。命令、增量规则和覆盖限制见 [HS 画像说明](importgenius/hs/README.md)。
@@ -150,7 +152,7 @@ npm run importyeti:production -- status
 
 生产 API 保持单实例运行：启动后启用 ImportGenius 周日 00:00 采集，并加载 ImportYeti 每 4 天计划及其持久化启停状态（首次默认启用）；时区统一为 Asia/Shanghai。MySQL named lock 会阻止不同服务实例同时运行同一数据源的任务。计划细节与日志持久化方式见上节。
 
-ImportGenius / ImportYeti 的功能目录和数据库初始化说明分别见 [ImportGenius README](importgenius/README.md) 与 [ImportYeti README](importyeti/README.md)。ImportGenius 初始化与升级 SQL 统一位于 `importgenius/database/init.sql`；旧库执行前先备份，再通过任务页补索引并回填搜索侧表。
+ImportGenius / ImportYeti 的功能目录和数据库初始化说明分别见 [ImportGenius README](importgenius/README.md) 与 [ImportYeti README](importyeti/README.md)。ImportGenius 初始化与升级 SQL 统一位于 `importgenius/database/init.sql`；旧库可通过任务页补索引并回填搜索侧表。
 
 ### 海关数据
 
@@ -232,3 +234,5 @@ npm run importyeti:production -- enrich-importinfo --max-targets 100 --retry-fai
 采集器遵守各来源的 `robots.txt`，请求间隔至少 2 秒；ImportYeti 采集只访问 `/company/<slug>` 和 `/supplier/<slug>` 公开 profile，不调用被 robots 禁止的搜索路径。出现 401、403、429 或反爬挑战时会停止，不会尝试绕过。免费公开页只提供有限的提单和字段；未公开的字段不会推测。可在当前环境对应的 ImportYeti 配置文件中设置 `IMPORTYETI_STORE_RAW_HTML=1` 保存 ImportYeti 页面快照原文，默认只保存解析结果。
 
 修复访问限制或确认目标可访问后，可用 `npm run importyeti:crawl -- --retry-blocked` 重新尝试被阻止的目标；普通解析/网络失败目标可用 `--retry-failed` 重试。
+
+客户开发模块依赖项目内的 `my-robot` 目录。若部署版本没有包含该目录，Import Data 的采集与查询仍可启动；客户开发任务会明确显示不可用，相关进度接口返回 503。未提交的本地客户开发代码不会被自动纳入发布。
