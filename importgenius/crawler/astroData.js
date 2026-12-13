@@ -1,4 +1,5 @@
 const cheerio = require('cheerio');
+const { normalizeEntryId } = require('../shipmentIdentity');
 
 function changed(message) {
   return Object.assign(new Error(message), { code: 'IMPORTGENIUS_PAGE_DATA_INVALID' });
@@ -14,7 +15,11 @@ function parseDate(value) {
   return result;
 }
 
-function parseAstroImporters(html) {
+function parseAstroImporters(html, country = 'usa') {
+  const market = String(country || 'usa').toLowerCase();
+  if (!/^[a-z]+$/.test(market)) throw changed('ImportGenius 国家代码无效，已停止采集。');
+  const importerPrefix = market === 'usa' ? '/importers/' : `/${market}/importers/`;
+  const supplierPrefix = market === 'usa' ? '/suppliers/' : `/${market}/suppliers/`;
   const $ = cheerio.load(html);
   const section = $('#latest-importers');
   if (section.length !== 1) throw changed('未找到新版 ImportGenius 最新进口商列表。');
@@ -24,14 +29,18 @@ function parseAstroImporters(html) {
     const card = $(element);
     const link = card.find('h3.company-name a').first();
     const url = link.attr('href') || '';
+    const companySlug = url.startsWith(importerPrefix) ? url.slice(importerPrefix.length) : '';
     const company = link.text().trim();
     const count = card.find('.company-stats-total-shipments .company-stats-value').first().text().trim().replace(/,/g, '');
-    if (!/^\/importers\/[^/?#]+$/.test(url) || !company || !/^\d+$/.test(count)) {
+    if (!companySlug || /[/?#]/.test(companySlug) || !company || !/^\d+$/.test(count)) {
       throw changed('新版 ImportGenius 公司列表字段不完整，已停止采集。');
     }
-    const suppliers = card.find('a[href^="/suppliers/"]').toArray().map(e => ({
-      name: $(e).text().trim(), landingPageUrl: ($(e).attr('href') || '').replace(/^\//, ''),
-    })).filter(item => item.name);
+    const suppliers = card.find('a').toArray().map(e => {
+      const href = $(e).attr('href') || '';
+      const slug = href.startsWith(supplierPrefix) ? href.slice(supplierPrefix.length) : '';
+      if (!slug || /[/?#]/.test(slug)) return null;
+      return { name: $(e).text().trim(), landingPageUrl: href.slice(1) };
+    }).filter(item => item?.name);
     return {
       company, url: url.slice(1),
       contactInfo: card.find('.company-location').first().text().trim() || null,
@@ -57,7 +66,10 @@ function decodeAstro(value) {
   throw changed('Astro 数据包含不支持的类型。');
 }
 
-function parseAstroShipments(html, expectedUrl) {
+function parseAstroShipments(html, expectedUrl, country = 'usa') {
+  const market = String(country || 'usa').toLowerCase();
+  if (!/^[a-z]+$/.test(market)) throw changed('ImportGenius 国家代码无效，已停止采集。');
+  const supplierPrefix = market === 'usa' ? '/suppliers/' : `/${market}/suppliers/`;
   const $ = cheerio.load(html);
   const islands = $('astro-island').toArray().filter(element => {
     try { return JSON.parse($(element).attr('opts') || '{}').name === 'CompanyProfileCard'; } catch (_) { return false; }
@@ -79,20 +91,34 @@ function parseAstroShipments(html, expectedUrl) {
   }
   return props.shipments.map((shipment, index) => {
     const cells = $(rows[index]).find('td');
-    const bill = cells.eq(1).text().trim();
-    if (cells.length < 8 || !shipment || !bill || bill !== String(shipment.billOfLading || '').trim()) {
+    const visibleBill = cells.eq(1).text().trim();
+    const payloadBill = String(shipment?.billOfLading || '').trim();
+    if (cells.length < 8 || !shipment || (visibleBill && payloadBill && visibleBill !== payloadBill)) {
       throw changed('新版 ImportGenius 提单数据与公开表格不一致。');
     }
+    const entryId = normalizeEntryId(shipment.entryId);
+    if (!visibleBill && entryId === null) throw changed('公开表格未显示提单号，且公开记录没有可用编号；未写入 checkpoint。');
     const description = cells.eq(2).text().trim();
+    const arrivalDate = parseDate(cells.eq(4).text());
+    const payloadDate = String(shipment.arrivalDate || '').slice(0, 10);
+    const normalizeText = value => String(value || '').replace(/\s+/g, ' ').trim();
+    if ((payloadDate && payloadDate !== arrivalDate) ||
+        (shipment.product && description && normalizeText(shipment.product) !== normalizeText(description))) {
+      throw changed('新版 ImportGenius 提单数据与公开表格不一致。');
+    }
     const quantity = cells.eq(7).text().trim().match(/^([\d,.]+)\s*(.*)$/);
     const weight = cells.eq(6).text().trim().match(/^([\d,.]+)/);
-    const shipperLink = cells.eq(3).find('a[href^="/suppliers/"]').first().attr('href');
+    const shipperLink = cells.eq(3).find('a').toArray().map(element => $(element).attr('href') || '')
+      .find(href => {
+        const slug = href.startsWith(supplierPrefix) ? href.slice(supplierPrefix.length) : '';
+        return slug && !/[/?#]/.test(slug);
+      });
     const shipper = cells.eq(3).text().trim();
     return {
       sourceCoverage: 'public-preview',
-      EntryId: shipment.entryId,
-      BillOfLading: bill,
-      ArrivalDate: parseDate(cells.eq(4).text()),
+      ...(entryId !== null ? { EntryId: entryId } : {}),
+      ...(visibleBill ? { BillOfLading: visibleBill } : {}),
+      ArrivalDate: arrivalDate,
       ProductDescription: description ? [description] : [],
       Shipper: shipper ? { name: shipper, ...(shipperLink ? { link: shipperLink.slice(1) } : {}) } : undefined,
       CountryOfOrigin: cells.eq(5).text().trim() || undefined,

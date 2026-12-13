@@ -4,7 +4,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 let fullText = true;
+let companyIndexReady = false;
 let calls = [];
+const maintenancePath = require.resolve('../../importgenius/company-index/maintenance');
+require.cache[maintenancePath] = { id: maintenancePath, filename: maintenancePath, loaded: true,
+  exports: { getMaintenanceStatus: async () => ({ complete: companyIndexReady }) } };
 const dbPath = require.resolve('../../importgenius/database/db');
 require.cache[dbPath] = {
   id: dbPath, filename: dbPath, loaded: true,
@@ -62,5 +66,37 @@ test('company keywords support hyphens and spaces with the same ordered match', 
     assert.equal(query.params[1].toLowerCase(), '%mmd%distributers%inc%');
     assert.deepEqual(query.params.slice(2), ['usa', 'usa']);
     assert.equal(ctx.body.total, 2);
+  }
+});
+
+test('ready company index searches ASCII and non-ASCII candidates then verifies the original LIKE', async () => {
+  fullText = true; companyIndexReady = true; calls = [];
+  const ctx = { query: { keyword: 'mmd-distributers-inc', country: 'usa', page: '1', pageSize: '20' } };
+  await getImportgenius(ctx);
+  const query = calls.find(c => c.sql.includes('COUNT(*) AS total'));
+  assert.match(query.sql, /ci\.has_non_ascii = 0 AND MATCH\(ci\.company\)/);
+  assert.match(query.sql, /ci\.has_non_ascii = 1 AND c\.company LIKE \?/);
+  assert.deepEqual(query.params, ['+mmd* +distributers* +inc*', '+distributers', '%mmd%distributers%inc%', 'usa', '%mmd%distributers%inc%', 'usa', 'usa']);
+  companyIndexReady = false;
+});
+
+test('short individual tokens and non-ASCII-only input use the complete LIKE fallback', async () => {
+  fullText = true; companyIndexReady = true;
+  for (const keyword of ['A B', '玻璃']) {
+    calls = [];
+    await getImportgenius({ query: { keyword } });
+    const query = calls.find(c => c.sql.includes('COUNT(*) AS total'));
+    assert.match(query.sql, /UNION SELECT id FROM importgenius WHERE company LIKE \?/);
+    assert.doesNotMatch(query.sql, /ig_company_search/);
+  }
+  companyIndexReady = false;
+});
+
+test('keywords with fewer than two letters or numbers are rejected', async () => {
+  for (const keyword of ['A', 'a---', '玻', '---']) {
+    const ctx = { query: { keyword } };
+    await getImportgenius(ctx);
+    assert.equal(ctx.status, 400);
+    assert.match(ctx.body.message, /至少需要两个/);
   }
 });

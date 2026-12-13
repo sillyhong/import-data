@@ -66,11 +66,12 @@ function getRetryAfterMs(error) {
 }
 
 async function withRetry(label, operation, options = {}) {
+  const signal = options.signal;
+  if (signal?.aborted) throw abortReason(signal);
   const maxAttempts = Math.max(1, Number(options.maxAttempts || getDataSourceOption('importgenius', 'IMPORTGENIUS_RETRY_ATTEMPTS', 4)));
   const baseDelayMs = Math.max(0, Number(options.baseDelayMs ?? 1500));
   const maxDelayMs = Math.max(baseDelayMs, Number(options.maxDelayMs ?? 120000));
   const shouldRetry = options.shouldRetry || isRetryableRequestError;
-  const signal = options.signal;
   const log = options.log || ((message) => console.warn(message));
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {

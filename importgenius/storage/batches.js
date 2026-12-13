@@ -258,8 +258,16 @@ async function openBatch(countryValue, batchIdValue, options = {}) {
   const country = countryName(countryValue);
   const batchId = validateBatchId(batchIdValue);
   const environment = environmentName(options.environment);
-  const dataRoot = await rootDirectory(options.dataRoot);
-  const directory = await childDirectory(dataRoot, [country, ...(batchId === 'legacy' ? [] : batchId.split('/'))]);
+  let dataRoot;
+  let directory;
+  try {
+    dataRoot = await rootDirectory(options.dataRoot);
+    directory = await childDirectory(dataRoot, [country, ...(batchId === 'legacy' ? [] : batchId.split('/'))]);
+  } catch (error) {
+    if (error.status !== 404) throw error;
+    const relativeDirectory = batchId === 'legacy' ? country : `${country}/${batchId}`;
+    throw problem(`采集目录 importer/${relativeDirectory} 不存在或已被删除；请刷新批次下拉后重选，或为该国家新建采集批次。`, 404, error);
+  }
   const legacy = batchId === 'legacy';
   let manifest;
   if (legacy) {
@@ -275,12 +283,51 @@ async function openBatch(countryValue, batchIdValue, options = {}) {
   return { batchId, country, pages, directory, legacy, manifest, dataRoot };
 }
 
+async function countryDirectoryExists(countryValue, options = {}) {
+  const country = countryName(countryValue);
+  let dataRoot;
+  try {
+    dataRoot = await rootDirectory(options.dataRoot);
+  } catch (error) {
+    if (error.status === 404) return false;
+    throw error;
+  }
+  try {
+    await childDirectory(dataRoot, [country]);
+    return true;
+  } catch (error) {
+    if (error.status === 404) return false;
+    throw error;
+  }
+}
+
 async function deleteBatch(country, batchId, options = {}) {
   if (validateBatchId(batchId) === 'legacy') throw problem('历史未分批数据不能作为单个批次删除。', 400);
-  const context = await openBatch(country, batchId, options);
-  checkedContext(context);
-  await fs.rm(context.directory, { recursive: true, force: false });
-  return { country: context.country, batchId: context.batchId };
+  try {
+    const context = await openBatch(country, batchId, options);
+    checkedContext(context);
+    await fs.rm(context.directory, { recursive: true, force: false });
+    return { country: context.country, batchId: context.batchId };
+  } catch (error) {
+    if (![404, 422].includes(error.status)) throw error;
+    const normalizedCountry = countryName(country);
+    const normalizedBatchId = validateBatchId(batchId);
+    const dataRoot = await rootDirectory(options.dataRoot);
+    const directory = await childDirectory(dataRoot, [normalizedCountry, ...normalizedBatchId.split('/')]);
+    let validManifestFound = false;
+    try {
+      const manifest = validateManifest(await readManifest(directory), normalizedCountry, normalizedBatchId);
+      if (manifest.environment !== environmentName(options.environment)) {
+        throw problem(`采集批次属于 ${manifest.environment} 环境，当前为 ${environmentName(options.environment)} 环境。`, 409);
+      }
+      validManifestFound = true;
+    } catch (manifestError) {
+      if (![404, 422].includes(manifestError.status)) throw manifestError;
+    }
+    if (validManifestFound) throw error;
+    await fs.rm(directory, { recursive: true, force: false });
+    return { country: normalizedCountry, batchId: normalizedBatchId, invalid: true };
+  }
 }
 
 async function atomicManifest(context, manifest) {
@@ -334,9 +381,18 @@ function summary(manifest, legacy = false, missingPageFiles = [], invalidPageFil
   const invalid = new Set(invalidPageFiles);
   return {
     batchId: manifest.batchId, country: manifest.country, createdAt: manifest.createdAt, updatedAt: manifest.updatedAt,
-    environment: manifest.environment, source: manifest.source, legacy, pages: [...manifest.pages], totalPages: manifest.pages.length,
+    environment: manifest.environment, source: manifest.source, legacy, folderExists: true, pages: [...manifest.pages], totalPages: manifest.pages.length,
     progress: Object.fromEntries(STAGES.map(stage => [stage, legacy && stage !== 'list' ? null
       : manifest.pages.filter(page => !missing.has(page) && !invalid.has(page) && (legacy || manifest.pageStates[page][stage].status === 'success')).length])),
+  };
+}
+
+function unavailableSummary(country, batchId, error) {
+  const folderExists = !/采集目录 importer\//.test(error.message);
+  return {
+    batchId, country, createdAt: null, updatedAt: null, environment: 'unknown', source: 'unknown',
+    legacy: false, folderExists, unavailable: true, unavailableReason: error.message,
+    pages: [], totalPages: 0, progress: { list: null, details: null, import: null },
   };
 }
 
@@ -350,7 +406,7 @@ async function listBatches(countryValue, options = {}) {
     directory = await childDirectory(dataRoot, [country]);
   } catch (error) { if (error.status === 404) return []; throw error; }
   const batches = [];
-  const diagnose = (batchId, error) => console.warn(`[ImportGenius][批次] 跳过 ${country}/${batchId}：${error.message}`);
+  const diagnose = (batchId, error) => console.warn(`[ImportGenius][批次] 检测到异常 ${country}/${batchId}：${error.message}`);
   for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
     if (!/^\d{8}$/.test(entry.name)) continue;
     try {
@@ -367,7 +423,11 @@ async function listBatches(countryValue, options = {}) {
             missingPageFiles: missing,
             invalidPageFiles: invalid,
           });
-        } catch (error) { if (error.status !== 409) diagnose(batchId, error); }
+        } catch (error) {
+          if (error.status === 409) continue;
+          diagnose(batchId, error);
+          if ([404, 422].includes(error.status)) batches.push(unavailableSummary(country, batchId, error));
+        }
       }
     } catch (error) { diagnose(entry.name, error); }
   }
@@ -385,5 +445,6 @@ async function listBatches(countryValue, options = {}) {
 
 module.exports = {
   createBatchId, validateBatchId, createBatch, openBatch, deleteBatch, pagePath,
-  getMissingPageFiles, getInvalidPageFiles, assertBatchPageFiles, setPageStage, listBatches,
+  getMissingPageFiles, getInvalidPageFiles, assertBatchPageFiles, setPageStage,
+  listBatches, countryDirectoryExists,
 };

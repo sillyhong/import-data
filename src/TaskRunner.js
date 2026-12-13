@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Button, Card, Checkbox, Col, Divider, Input, InputNumber, Modal, Row, Select, Space, Tabs, Tag, Tooltip, Typography, message } from 'antd';
-import { ClockCircleOutlined, DatabaseOutlined, FileTextOutlined, InfoCircleOutlined, ReloadOutlined, SearchOutlined, StopOutlined, TeamOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import { ClockCircleOutlined, DatabaseOutlined, DeleteOutlined, FileTextOutlined, InfoCircleOutlined, ReloadOutlined, SearchOutlined, StopOutlined, TeamOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { Link } from 'react-router-dom';
 import PageHeading from './PageHeading';
 import { deleteImportGeniusBatch, getImportGeniusBatches, getTaskCatalog, getTaskRun, runTask, stopTask, updateTaskScheduler } from './API/tasks';
@@ -92,6 +92,7 @@ function formatDate(value) {
 }
 
 function batchLabel(batch) {
+  if (batch.unavailable) return `${batch.folderExists ? '批次清单异常' : '批次目录已不存在'} · ${batch.batchId}`;
   if (batch.legacy) return `历史未分批数据 · ${batch.totalPages ?? batch.pages.length} 页`;
   const time = batch.createdAt ? new Date(batch.createdAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) : batch.batchId;
   return `${time} · ${batch.totalPages ?? batch.pages.length} 页 · ${batch.batchId.split('/').pop()}`;
@@ -104,8 +105,9 @@ function batchProgress(batch) {
 }
 
 function defaultBatch(batches) {
-  return batches.find(batch => !batch.legacy && (batch.progress?.details < (batch.totalPages ?? batch.pages.length) || batch.progress?.import < (batch.totalPages ?? batch.pages.length)))
-    || batches.find(batch => !batch.legacy) || batches[0];
+  const usable = batches.filter(batch => !batch.unavailable);
+  return usable.find(batch => !batch.legacy && (batch.progress?.details < (batch.totalPages ?? batch.pages.length) || batch.progress?.import < (batch.totalPages ?? batch.pages.length)))
+    || usable.find(batch => !batch.legacy) || usable[0];
 }
 
 function usesExistingBatch(taskId, mode) {
@@ -152,6 +154,7 @@ function TaskRunner() {
   const [pageExpression, setPageExpression] = useState('1-10');
   const [collectionMode, setCollectionMode] = useState('new');
   const [batches, setBatches] = useState([]);
+  const [countryFolderExists, setCountryFolderExists] = useState(null);
   const [selectedBatchId, setSelectedBatchId] = useState('');
   const [batchesLoading, setBatchesLoading] = useState(false);
   const [batchesError, setBatchesError] = useState('');
@@ -203,8 +206,11 @@ function TaskRunner() {
       const result = await getImportGeniusBatches(taskCountry);
       if (requestId !== batchRequestRef.current) return;
       if (!result || !Array.isArray(result.batches)) throw new Error('批次接口响应无效，请重启或升级 API。');
-      const entries = result.batches.filter(batch => batch.country === taskCountry);
+      const entries = result.countryFolderExists === false
+        ? []
+        : result.batches.filter(batch => batch.country === taskCountry);
       setBatches(entries);
+      setCountryFolderExists(result.countryFolderExists ?? null);
       setBatchesError('');
       setBatchCatalogReady(true);
       const preferred = preferredBatchRef.current?.country === taskCountry
@@ -221,6 +227,7 @@ function TaskRunner() {
     } catch (error) {
       if (requestId !== batchRequestRef.current) return;
       setBatches([]);
+      setCountryFolderExists(null);
       setBatchesError(error.message || '采集批次读取失败。');
       setBatchCatalogReady(false);
       selectBatch(null);
@@ -256,6 +263,7 @@ function TaskRunner() {
     pageEditedRef.current = false;
     setSelectedBatchId('');
     setBatches([]);
+    setCountryFolderExists(null);
     setBatchesError('');
     setBatchCatalogReady(false);
     setPendingCreatedBatch(null);
@@ -363,7 +371,18 @@ function TaskRunner() {
       }
       await loadCatalog();
     } catch (error) {
-      messageApi.error(error.message || '操作失败。');
+      const unavailableBatch = action.type === 'run' && action.params?.batchId &&
+        action.taskId.startsWith('importgenius.') && /采集目录 .*不存在或已被删除|采集批次清单/.test(error.message || '');
+      if (unavailableBatch) {
+        preferredBatchRef.current = null;
+        selectedBatchRef.current = '';
+        setSelectedBatchId('');
+        setPendingCreatedBatch(null);
+        messageApi.error(`${error.message} 已重新检查批次下拉；如条目标记为无效，可选中后删除。`);
+        await loadBatches();
+      } else {
+        messageApi.error(error.message || '操作失败。');
+      }
       await loadCatalog();
     } finally {
       if (action.type === 'stop' && stopRequestRef.current === action.runId) {
@@ -481,7 +500,7 @@ function TaskRunner() {
         const stopPending = run?.status === 'stopping' || Boolean(run?.runId && stoppingRunId === run.runId);
         const canStop = run?.status === 'running' && run.runId === catalog?.activeRunId;
         const needsBatch = usesExistingBatch(task.id, collectionMode);
-        const batchUnavailable = needsBatch && (batchesError || !selectedBatch || batchPageError);
+        const batchUnavailable = needsBatch && (batchesError || !selectedBatch || selectedBatch.unavailable || batchPageError);
         const batchServiceUnavailable = isImportGeniusCollectionTask(task.id) && !batchCatalogReady;
         return (
           <Col xs={24} xl={isLogCleanup ? 24 : 12} key={task.id}>
@@ -617,10 +636,56 @@ function TaskRunner() {
                 />
               </Col>
               <Col xs={24}>
+                <div className="task-batch-toolbar">
+                  <div className="task-batch-toolbar-copy">
+                    <Text strong>批次列表</Text>
+                    <Text type="secondary">重新读取当前国家的服务器目录和批次清单，更新列表及异常状态；不会执行采集或修改文件。</Text>
+                  </div>
+                  <Button
+                    className="task-batch-refresh-button"
+                    icon={<ReloadOutlined />}
+                    loading={batchesLoading}
+                    disabled={Boolean(deleteBatchTarget)}
+                    onClick={loadBatches}
+                  >刷新批次列表</Button>
+                </div>
+                {!batchesLoading && countryFolderExists === false && <Alert
+                  className="task-batch-state task-batch-state-missing"
+                  type="warning"
+                  showIcon
+                  message="当前国家还没有采集目录"
+                  description={<span>服务器上暂不存在 <code>importer/{taskCountry}</code>。新建列表或完整采集时会自动建立目录。</span>}
+                />}
                 <div className="task-batch-note">
-                  <Text type="secondary">新建会按上海日期保存独立批次；续跑沿用原批次，跨日不换目录。补详情和入库始终使用选定批次。</Text>
-                  {selectedBatch && <Text type="secondary">当前批次：{selectedBatch.batchId} · {batchProgress(selectedBatch)}</Text>}
-                  {selectedBatch && !selectedBatch.legacy && <Button danger size="small" disabled={running || batchesLoading || environment === 'unknown'} onClick={() => setDeleteBatchTarget({ country: taskCountry, batchId: selectedBatch.batchId })}>删除选中批次</Button>}
+                  <Text type="secondary">新建采集会按日期保存独立批次；补详情、入库和续跑都会使用当前选中的批次。</Text>
+                  {selectedBatch && !selectedBatch.unavailable && <div className="task-batch-selected">
+                    <span className="task-batch-selected-label">当前选择</span>
+                    <span className="task-batch-selected-id">{selectedBatch.batchId}</span>
+                    <span className="task-batch-selected-progress">{batchProgress(selectedBatch)}</span>
+                    {selectedBatch && !selectedBatch.legacy && <Button
+                      className="task-batch-delete-button"
+                      danger
+                      size="small"
+                      icon={<DeleteOutlined />}
+                      disabled={running || batchesLoading || environment === 'unknown' || selectedBatch.folderExists === false}
+                      onClick={() => setDeleteBatchTarget({ country: taskCountry, batchId: selectedBatch.batchId })}
+                    >删除批次</Button>}
+                  </div>}
+                  {selectedBatch?.unavailable && <Alert
+                    className="task-batch-state task-batch-state-broken"
+                    type="error"
+                    showIcon
+                    message={selectedBatch.folderExists ? '批次目录存在，但清单缺失或损坏，不能续跑' : '该批次目录已不存在'}
+                    description={selectedBatch.unavailableReason}
+                    action={selectedBatch.folderExists && <Button
+                      className="task-batch-delete-button"
+                      danger
+                      size="small"
+                      icon={<DeleteOutlined />}
+                      disabled={running || batchesLoading || environment === 'unknown'}
+                      onClick={() => setDeleteBatchTarget({ country: taskCountry, batchId: selectedBatch.batchId, unavailable: true })}
+                    >删除无效批次</Button>}
+                  />}
                   {waitingForCreatedBatch && <Text type="warning">本次新批次 {pendingCreatedBatch.batchId} 尚未生成可用快照，可能仍在预检或已提前失败，请查看运行日志。需要处理其他历史数据时，请从下拉明确选择已有批次。</Text>}
                   {selectedBatch?.pages.length > 20 && <Text type="secondary">本批次共有 {selectedBatch.pages.length} 页，请明确填写其中最多 20 页；不会自动截取。</Text>}
                   {batchPageError && <Text type="warning">{batchPageError} 新建采集仍使用填写的页码。</Text>}
@@ -757,6 +822,7 @@ function TaskRunner() {
         <Tabs.TabPane tab={<span><ClockCircleOutlined /> 定时任务</span>} key="scheduler">
           {schedulers.map(scheduler => {
             const isImportYeti = scheduler.id === 'importyeti.every-four-days';
+            const isCompanyIndex = scheduler.id === 'importgenius.company-index-nightly';
             const schedulerName = scheduler.name || (isImportYeti ? 'ImportYeti 全流程采集' : 'ImportGenius 周采集');
             const action = scheduler.enabled ? 'stop' : 'start';
             const actionLabel = scheduler.enabled ? '停止定时任务' : '启动定时任务';
@@ -766,10 +832,16 @@ function TaskRunner() {
                   <div>
                     <Text className="task-section-eyebrow">SCHEDULER</Text>
                     <div className="task-card-title">{schedulerName}</div>
-                    <Text type="secondary">{isImportYeti ? '每隔 4 天 00:00' : '每周日 00:00'} · Asia/Shanghai · 生产默认启用，本地默认关闭</Text>
+                    <Text type="secondary">{isCompanyIndex ? '每日 02:00–05:00' : isImportYeti ? '每隔 4 天 00:00' : '每周日 00:00'} · Asia/Shanghai · 生产默认启用，本地默认关闭</Text>
                     <div className="task-scheduler-notes">
                       <div><Text type="secondary">每项定时任务独立启停，使用固定计划参数，不读取手动任务参数。</Text></div>
-                      {isImportYeti ? (
+                      {isCompanyIndex ? (
+                        <>
+                          <div><Text type="secondary">在维护窗口分批回填公司索引并保存断点；完成校验后不再启动回填任务。</Text></div>
+                          <div><Text type="secondary">窗口开始时已有任务执行则跳过本日，不会终止采集；索引创建一旦开始可能超过窗口。</Text></div>
+                          <div><Text type="secondary">索引状态：{scheduler.complete ? '已完成' : '未完成或尚未检查'}</Text></div>
+                        </>
+                      ) : isImportYeti ? (
                         <>
                           <div><Text type="secondary">创建缺失表及索引 → 将至少 4 天前完成的档案重新排队 → 采集公司、供应商、贸易关系及页面可见提单并写入 MySQL → 输出概况。</Text></div>
                           <div><Text type="secondary">每轮最多 {scheduler.params?.maxTargets ?? 100} 个档案，深度 {scheduler.params?.maxDepth ?? 2}，请求间隔 {(scheduler.params?.delayMs ?? 3000) / 1000} 秒；重试普通失败，不自动重试受限目标。ImportInfo 补充请单独执行，留空链接可自动批量查找。</Text></div>
@@ -798,6 +870,8 @@ function TaskRunner() {
                   <Button type={scheduler.enabled ? 'default' : 'primary'} aria-label={`${actionLabel}：${schedulerName}`} disabled={environment === 'unknown'} onClick={() => requestAction({ type: 'scheduler', schedulerId: scheduler.id, schedulerName, action, label: `${actionLabel}：${schedulerName}` })}>
                     {actionLabel}
                   </Button>
+                  {isCompanyIndex && scheduler.running && scheduler.activeRunId && <Button danger onClick={() => requestAction({ type: 'stop', taskId: scheduler.taskId, runId: scheduler.activeRunId, label: `终止：${schedulerName}` })}>终止当前维护</Button>}
+                  {isCompanyIndex && <Button><Link to="/app/task-logs">查看维护日志</Link></Button>}
                   {running && <Tag color="processing">当前有任务执行中 · {catalog?.activeRunId}</Tag>}
                 </div>
               </Card>
@@ -842,6 +916,7 @@ function TaskRunner() {
       </div>
 
       <Modal
+        className="task-batch-delete-modal"
         title="确认删除采集批次"
         visible={Boolean(deleteBatchTarget)}
         okText="确认删除"
@@ -856,7 +931,26 @@ function TaskRunner() {
         onOk={confirmDeleteBatch}
         destroyOnClose
       >
-        <Alert type="warning" showIcon message={`删除 ${deleteBatchTarget?.country || ''} 的批次 ${deleteBatchTarget?.batchId || ''}？`} description="将永久删除该批次目录中的列表、详情和进度文件，无法恢复。已入库的数据及任务日志不会删除。" />
+        <div className="task-batch-delete-confirmation">
+          <div className="task-batch-delete-confirmation-path">
+            <span className="task-batch-delete-confirmation-icon"><DeleteOutlined /></span>
+            <div>
+              <div className="task-batch-delete-confirmation-title">{deleteBatchTarget?.unavailable ? '删除这个无效批次？' : '删除这个采集批次？'}</div>
+              <code>importer/{deleteBatchTarget?.country || ''}/{deleteBatchTarget?.batchId || ''}</code>
+            </div>
+          </div>
+          {deleteBatchTarget?.unavailable ? <div className="task-batch-delete-warning">
+            批次清单缺失或损坏，无法核对目录原属环境。请先确认当前环境和上方路径，再继续删除。
+          </div> : <div className="task-batch-delete-content">
+            <div className="task-batch-delete-content-label">将删除</div>
+            <div>此目录中的列表 JSON、详情 JSON、批次清单和进度文件。</div>
+          </div>}
+          <div className="task-batch-delete-retained">
+            <span className="task-batch-delete-retained-label">会保留</span>
+            <span>已写入 MySQL 的数据和任务日志。</span>
+          </div>
+          <div className="task-batch-delete-final-note">删除后无法恢复。</div>
+        </div>
       </Modal>
 
       <Modal

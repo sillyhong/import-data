@@ -187,10 +187,169 @@
 .task-batch-note {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 9px;
+  margin-top: 10px;
   font-size: 12px;
   line-height: 1.6;
   overflow-wrap: anywhere;
+}
+
+.task-batch-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 12px;
+  border: 1px solid #e2e9f0;
+  border-radius: 7px;
+  background: #f7f9fc;
+}
+
+.task-batch-toolbar-copy {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.task-batch-toolbar-copy > .ant-typography:first-child,
+.task-batch-delete-confirmation-title {
+  color: #344b64;
+  font-weight: 650;
+}
+
+.task-batch-toolbar-copy > .ant-typography:first-child { font-size: 13px; }
+.task-batch-toolbar-copy > .ant-typography-secondary { color: #6d7f92; font-size: 12px; line-height: 1.55; }
+
+.task-batch-refresh-button.ant-btn {
+  flex: 0 0 auto;
+  height: 34px;
+  padding: 0 12px;
+  border-color: #d3dee9;
+  border-radius: 6px;
+  background: #fff;
+  color: #3d6285;
+  font-size: 12px;
+  font-weight: 550;
+  box-shadow: none;
+}
+
+.task-batch-refresh-button.ant-btn:hover,
+.task-batch-refresh-button.ant-btn:focus-visible {
+  border-color: #87a6c3;
+  background: #fff;
+  color: #2f5e88;
+}
+
+.task-batch-refresh-button.ant-btn:focus-visible,
+.task-batch-delete-button.ant-btn:focus-visible { outline: 2px solid #85a7c7; outline-offset: 2px; }
+
+.task-batch-selected {
+  display: flex;
+  min-height: 36px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 7px 10px;
+  border-left: 2px solid #7c9ab7;
+  border-radius: 4px;
+  background: #f8fafc;
+}
+
+.task-batch-selected-label,
+.task-batch-selected-progress { color: #718196; font-size: 11px; }
+.task-batch-selected-id { color: #344b64; font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+.task-batch-selected .task-batch-delete-button { margin-left: auto; }
+
+.task-batch-state.ant-alert {
+  display: flex;
+  align-items: flex-start;
+  margin-top: 10px;
+  padding: 9px 11px;
+  border-radius: 7px;
+}
+
+.task-batch-state .ant-alert-content { min-width: 0; }
+.task-batch-state .ant-alert-message { margin-bottom: 2px; color: #40556d; font-size: 12px; font-weight: 600; }
+.task-batch-state .ant-alert-description { color: #718196; font-size: 11px; line-height: 1.55; overflow-wrap: anywhere; }
+.task-batch-state-missing.ant-alert-warning { border-color: #e0e8ef; background: #f7f9fc; }
+.task-batch-state-missing .ant-alert-icon { color: #8297ac; }
+.task-batch-state-broken.ant-alert-error { border-color: #efdada; background: #fff9f8; }
+.task-batch-state-broken .ant-alert-icon { color: #b76464; }
+
+.task-batch-delete-button.ant-btn-dangerous {
+  height: 30px;
+  padding: 0 10px;
+  border-color: #dfbcbc;
+  border-radius: 5px;
+  background: #fff;
+  color: #a85050;
+  font-size: 11px;
+  font-weight: 550;
+  box-shadow: none;
+}
+
+.task-batch-delete-button.ant-btn-dangerous:hover,
+.task-batch-delete-button.ant-btn-dangerous:focus-visible {
+  border-color: #c97979;
+  background: #fff7f6;
+  color: #963f3f;
+}
+
+.task-batch-delete-button.ant-btn-dangerous.ant-btn-disabled,
+.task-batch-delete-button.ant-btn-dangerous.ant-btn-disabled:hover,
+.task-batch-delete-button.ant-btn-dangerous:disabled {
+  border-color: #eadede;
+  background: #faf8f8;
+  color: #b8a5a5;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+.task-batch-delete-modal .ant-modal-content { overflow: hidden; border-radius: 9px; }
+.task-batch-delete-modal .ant-modal-header { padding: 16px 20px 12px; border-bottom-color: #edf0f4; }
+.task-batch-delete-modal .ant-modal-title { color: #30465d; font-size: 15px; font-weight: 650; }
+.task-batch-delete-modal .ant-modal-body { padding: 17px 20px; }
+
+.task-batch-delete-confirmation {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  color: #52667a;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.task-batch-delete-confirmation-path { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+.task-batch-delete-confirmation-icon {
+  display: inline-flex;
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  background: #fff2f0;
+  color: #b45959;
+  font-size: 14px;
+}
+
+.task-batch-delete-confirmation-title { margin-bottom: 2px; font-size: 13px; }
+.task-batch-delete-confirmation-path code { color: #718196; font-family: inherit; font-size: 11px; overflow-wrap: anywhere; }
+.task-batch-delete-content { padding: 9px 11px; border: 1px solid #e5ebf1; border-radius: 6px; background: #f8fafc; color: #53677b; }
+.task-batch-delete-content-label,
+.task-batch-delete-retained-label { margin-bottom: 2px; color: #344b64; font-size: 11px; font-weight: 650; }
+.task-batch-delete-retained { padding-left: 10px; border-left: 2px solid #8aa895; color: #5e7466; }
+.task-batch-delete-warning { padding: 9px 11px; border: 1px solid #ebdfc6; border-radius: 6px; background: #fffaf0; color: #866b3c; }
+.task-batch-delete-final-note { color: #9b5555; font-size: 11px; }
+
+@media (max-width: 640px) {
+  .task-batch-toolbar { align-items: stretch; flex-direction: column; gap: 8px; padding: 10px; }
+  .task-batch-refresh-button.ant-btn { width: 100%; }
+  .task-batch-state.ant-alert { flex-wrap: wrap; }
+  .task-batch-state .ant-alert-action { flex-basis: 100%; margin: 8px 0 0 38px; }
+  .task-batch-selected .task-batch-delete-button { margin-left: 0; }
+  .task-batch-delete-modal { max-width: calc(100vw - 24px); margin: 12px auto; }
 }
 
 .task-batch-option-progress {

@@ -1,5 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
 import TaskRunner from './TaskRunner';
 import { deleteImportGeniusBatch, getImportGeniusBatches, getTaskCatalog, getTaskRun, runTask, stopTask } from './API/tasks';
 
@@ -113,7 +114,7 @@ test('deleting a selected batch requires confirmation and refreshes the list', a
   getTaskCatalog.mockResolvedValue(readyCatalog());
   deleteImportGeniusBatch.mockResolvedValue({});
   render(<TaskRunner />);
-  const button = await screen.findByRole('button', { name: '删除选中批次' });
+  const button = await screen.findByRole('button', { name: '删除批次' });
   fireEvent.click(button);
   expect(deleteImportGeniusBatch).not.toHaveBeenCalled();
   const dialog = await screen.findByRole('dialog', { name: '确认删除采集批次' });
@@ -121,7 +122,7 @@ test('deleting a selected batch requires confirmation and refreshes the list', a
   getImportGeniusBatches.mockResolvedValue({ batches: [] });
   fireEvent.click(within(dialog).getByRole('button', { name: '确认删除' }));
   await waitFor(() => expect(deleteImportGeniusBatch).toHaveBeenCalledWith('usa', pendingBatch.batchId));
-  await waitFor(() => expect(screen.queryByRole('button', { name: '删除选中批次' })).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByRole('button', { name: '删除批次' })).not.toBeInTheDocument());
 });
 
 test('stop sends the exact run once, polls stopping through to stopped, and preserves its logs', async () => {
@@ -139,7 +140,7 @@ test('stop sends the exact run once, polls stopping through to stopped, and pres
   fireEvent.click(button);
   fireEvent.click(button);
   expect(stopTask).toHaveBeenCalledTimes(1);
-  expect(stopTask).toHaveBeenCalledWith(activeRun.taskId, activeRun.runId, {});
+  expect(stopTask).toHaveBeenCalledWith(activeRun.taskId, activeRun.runId);
   expect(button).toBeDisabled();
   await act(async () => { finishStop(stopping); });
   expect(within(card('补充 shipment 明细')).getByRole('button', { name: /终止中/ })).toBeDisabled();
@@ -152,7 +153,7 @@ test('stop sends the exact run once, polls stopping through to stopped, and pres
   expect(within(card('补充 shipment 明细')).getByRole('button', { name: /终止任务/ })).toBeDisabled();
 });
 
-test('production stop requires token confirmation even when the task itself is read only', async () => {
+test('production stop requires an explicit confirmation but does not require a control token', async () => {
   const run = { ...activeRun, taskId: 'database.inspect' };
   const production = catalog(run, {
     environment: 'production', productionControlConfigured: true,
@@ -168,11 +169,10 @@ test('production stop requires token confirmation even when the task itself is r
   const confirm = await screen.findByRole('button', { name: '确认终止' });
   expect(confirm).toBeDisabled();
   expect(stopTask).not.toHaveBeenCalled();
-  fireEvent.change(document.querySelector('input[type="password"]'), { target: { value: 'control-token' } });
   fireEvent.click(screen.getByRole('checkbox', { name: '我已确认在生产环境执行此操作' }));
   await act(async () => { fireEvent.click(confirm); });
 
-  await waitFor(() => expect(stopTask).toHaveBeenCalledWith(run.taskId, run.runId, { token: 'control-token', confirmed: true }));
+  await waitFor(() => expect(stopTask).toHaveBeenCalledWith(run.taskId, run.runId));
 });
 
 test('a stale stop failure refreshes terminal state instead of leaving the card stuck', async () => {
@@ -200,7 +200,7 @@ test('new collection can run without any existing batch while details and import
   await waitFor(() => expect(start).toBeEnabled());
   fireEvent.change(screen.getByRole('textbox', { name: '页码 / 范围' }), { target: { value: '1-2' } });
   fireEvent.click(start);
-  await waitFor(() => expect(runTask).toHaveBeenCalledWith('importgenius.full-sync', { country: 'usa', pages: [1, 2] }, {}));
+  await waitFor(() => expect(runTask).toHaveBeenCalledWith('importgenius.full-sync', { country: 'usa', pages: [1, 2] }));
 });
 
 test('defaults to an unfinished batch and binds details, import and explicit resume to that exact batch', async () => {
@@ -212,15 +212,15 @@ test('defaults to an unfinished batch and binds details, import and explicit res
   await waitFor(() => expect(screen.getByRole('textbox', { name: '页码 / 范围' })).toHaveValue('3,4'));
 
   fireEvent.click(within(card('补充 shipment 明细')).getByRole('button', { name: /执行任务/ }));
-  await waitFor(() => expect(runTask).toHaveBeenCalledWith('importgenius.fetch-shipments', { country: 'usa', pages: [3, 4], batchId: incomplete.batchId }, {}));
+  await waitFor(() => expect(runTask).toHaveBeenCalledWith('importgenius.fetch-shipments', { country: 'usa', pages: [3, 4], batchId: incomplete.batchId }));
   await waitFor(() => expect(within(card('批量写入 MySQL')).getByRole('button', { name: /执行任务/ })).toBeEnabled());
   fireEvent.click(within(card('批量写入 MySQL')).getByRole('button', { name: /执行任务/ }));
-  await waitFor(() => expect(runTask).toHaveBeenCalledWith('importgenius.import-batch', { country: 'usa', pages: [3, 4], batchId: incomplete.batchId }, {}));
+  await waitFor(() => expect(runTask).toHaveBeenCalledWith('importgenius.import-batch', { country: 'usa', pages: [3, 4], batchId: incomplete.batchId }));
 
   await chooseOption('列表与完整流程启动方式', '续跑已有批次');
   await waitFor(() => expect(within(card('完整采集流程')).getByRole('button', { name: /执行任务/ })).toBeEnabled());
   fireEvent.click(within(card('完整采集流程')).getByRole('button', { name: /执行任务/ }));
-  await waitFor(() => expect(runTask).toHaveBeenCalledWith('importgenius.full-sync', { country: 'usa', pages: [3, 4], batchId: incomplete.batchId }, {}));
+  await waitFor(() => expect(runTask).toHaveBeenCalledWith('importgenius.full-sync', { country: 'usa', pages: [3, 4], batchId: incomplete.batchId }));
 });
 
 test('blocks batch tasks for pages outside the selected snapshot but keeps new capture available', async () => {
@@ -250,7 +250,64 @@ test('country changes discard stale batch responses and never bind the previous 
   expect(screen.getByRole('textbox', { name: '页码 / 范围' })).toHaveValue('7');
   expect(screen.queryByText(/当前批次：20261026\/103025/)).not.toBeInTheDocument();
   fireEvent.click(within(card('补充 shipment 明细')).getByRole('button', { name: /执行任务/ }));
-  await waitFor(() => expect(runTask).toHaveBeenCalledWith('importgenius.fetch-shipments', { country: 'india', pages: [7], batchId: india.batchId }, {}));
+  await waitFor(() => expect(runTask).toHaveBeenCalledWith('importgenius.fetch-shipments', { country: 'india', pages: [7], batchId: india.batchId }));
+});
+
+test('a country without an importer folder is clearly marked and can be rechecked', async () => {
+  getTaskCatalog.mockResolvedValue(readyCatalog());
+  getImportGeniusBatches.mockResolvedValue({ batches: [pendingBatch], countryFolderExists: false });
+  render(<TaskRunner />);
+  expect(await screen.findByText('当前国家还没有采集目录')).toBeInTheDocument();
+  expect(screen.getByText(/新建列表或完整采集时会自动建立目录/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '刷新批次列表' })).toBeEnabled();
+});
+
+test('a stale resume selection reports the missing directory and refreshes the batch dropdown', async () => {
+  getTaskCatalog.mockResolvedValue(readyCatalog());
+  getImportGeniusBatches
+    .mockResolvedValueOnce({ batches: [pendingBatch], countryFolderExists: true })
+    .mockResolvedValueOnce({ batches: [], countryFolderExists: true });
+  runTask.mockRejectedValue(new Error(`采集目录 importer/usa/${pendingBatch.batchId} 不存在或已被删除；请刷新批次下拉后重选。`));
+  render(<TaskRunner />);
+  await screen.findByText('补充 shipment 明细', { selector: '.task-card-title' });
+  await chooseOption('列表与完整流程启动方式', '续跑已有批次');
+  fireEvent.click(within(card('完整采集流程')).getByRole('button', { name: /执行任务/ }));
+  await waitFor(() => expect(runTask).toHaveBeenCalledWith('importgenius.full-sync', expect.objectContaining({ batchId: pendingBatch.batchId })));
+  await waitFor(() => expect(getImportGeniusBatches).toHaveBeenCalledTimes(2));
+  expect(mockMessages.error).toHaveBeenCalledWith(expect.stringMatching(/目录.*不存在或已被删除.*重新检查批次下拉/));
+  await waitFor(() => expect(screen.getByText(/补详情、入库及续跑需先有可选批次/)).toBeInTheDocument());
+});
+
+test('a batch folder with a missing manifest is marked unusable and can be deleted after confirmation', async () => {
+  const brokenBatch = {
+    ...pendingBatch,
+    batchId: '20261027/103025-a7f3abcd',
+    pages: [],
+    totalPages: 0,
+    progress: { list: null, details: null, import: null },
+    unavailable: true,
+    folderExists: true,
+    unavailableReason: '采集批次清单不存在。',
+  };
+  getTaskCatalog.mockResolvedValue(readyCatalog());
+  getImportGeniusBatches.mockResolvedValue({ batches: [brokenBatch], countryFolderExists: true });
+  render(<TaskRunner />);
+  await screen.findByText('补充 shipment 明细', { selector: '.task-card-title' });
+  await waitFor(() => expect(screen.getByRole('button', { name: '刷新批次列表' })).not.toHaveClass('ant-btn-loading'));
+  await waitFor(() => expect(getImportGeniusBatches).toHaveBeenCalledWith('usa'));
+  await expect(getImportGeniusBatches.mock.results[0].value).resolves.toMatchObject({ countryFolderExists: true, batches: [expect.objectContaining({ country: 'usa', unavailable: true })] });
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: '已有采集批次' }));
+  const optionTexts = [...document.querySelectorAll('.ant-select-item-option-content')].map(option => option.textContent);
+  expect(optionTexts).toEqual(expect.arrayContaining([expect.stringContaining('批次清单异常')]));
+  fireEvent.click([...document.querySelectorAll('.ant-select-item-option')].find(option => option.textContent.includes('批次清单异常')));
+  expect(screen.getByText('批次目录存在，但清单缺失或损坏，不能续跑')).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: '删除无效批次' })).toBeEnabled();
+  await chooseOption('列表与完整流程启动方式', '续跑已有批次');
+  expect(within(card('完整采集流程')).getByRole('button', { name: /执行任务/ })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: '删除无效批次' }));
+  const dialog = await screen.findByRole('dialog', { name: '确认删除采集批次' });
+  expect(within(dialog).getByText(/无法核对目录原属环境/)).toBeInTheDocument();
+  expect(deleteImportGeniusBatch).not.toHaveBeenCalled();
 });
 
 test('legacy snapshots remain selectable and large batches require an explicit page subset', async () => {
@@ -263,7 +320,7 @@ test('legacy snapshots remain selectable and large batches require an explicit p
   expect(within(card('补充 shipment 明细')).getByRole('button', { name: /执行任务/ })).toBeDisabled();
   fireEvent.change(screen.getByRole('textbox', { name: '页码 / 范围' }), { target: { value: '1-2' } });
   fireEvent.click(within(card('补充 shipment 明细')).getByRole('button', { name: /执行任务/ }));
-  await waitFor(() => expect(runTask).toHaveBeenCalledWith('importgenius.fetch-shipments', { country: 'usa', pages: [1, 2], batchId: 'legacy' }, {}));
+  await waitFor(() => expect(runTask).toHaveBeenCalledWith('importgenius.fetch-shipments', { country: 'usa', pages: [1, 2], batchId: 'legacy' }));
 });
 
 test('a late batch response does not overwrite a page range the user has already edited', async () => {
@@ -278,7 +335,7 @@ test('a late batch response does not overwrite a page range the user has already
   expect(screen.getByRole('textbox', { name: '页码 / 范围' })).toHaveValue('9');
   expect(within(card('补充 shipment 明细')).getByRole('button', { name: /执行任务/ })).toBeDisabled();
   fireEvent.click(within(card('完整采集流程')).getByRole('button', { name: /执行任务/ }));
-  await waitFor(() => expect(runTask).toHaveBeenCalledWith('importgenius.full-sync', { country: 'usa', pages: [9] }, {}));
+  await waitFor(() => expect(runTask).toHaveBeenCalledWith('importgenius.full-sync', { country: 'usa', pages: [9] }));
 });
 
 test('a new run that fails before creating its snapshot never silently falls back to an older batch', async () => {
@@ -325,7 +382,7 @@ test.each([
   const maintenance = within(card('盘点并补齐 ImportGenius 查询索引')).getByRole('button', { name: /执行任务/ });
   expect(maintenance).toBeEnabled();
   fireEvent.click(maintenance);
-  await waitFor(() => expect(runTask).toHaveBeenCalledWith('database.ensure-indexes', {}, {}));
+  await waitFor(() => expect(runTask).toHaveBeenCalledWith('database.ensure-indexes', {}));
 });
 
 test('collection waits for the first compatible batch response and keeps validated batches usable during refresh', async () => {
@@ -349,4 +406,17 @@ test('collection waits for the first compatible batch response and keeps validat
   await act(async () => { failRefresh(new Error('请求失败（HTTP 404）')); });
   for (const title of titles) expect(within(card(title)).getByRole('button', { name: /执行任务/ })).toBeDisabled();
   expect(runTask).not.toHaveBeenCalled();
+});
+
+test('company index scheduler shows its maintenance window and log entry', async () => {
+  const state = readyCatalog();
+  state.schedulers = [{ id: 'importgenius.company-index-nightly', taskId: 'importgenius.company-index-maintenance',
+    name: 'ImportGenius 公司名称索引维护', enabled: true, cron: '* 2-4 * * *', timezone: 'Asia/Shanghai', complete: false }];
+  getTaskCatalog.mockResolvedValue(state);
+  render(<MemoryRouter><TaskRunner /></MemoryRouter>);
+  await screen.findByText('补充 shipment 明细', { selector: '.task-card-title' });
+  fireEvent.click(screen.getByRole('tab', { name: /定时任务/ }));
+  expect(await screen.findByText(/每日 02:00–05:00/)).toBeInTheDocument();
+  expect(screen.getByText(/窗口开始时已有任务执行则跳过本日/)).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: '查看维护日志' })).toHaveAttribute('href', '/app/task-logs');
 });

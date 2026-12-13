@@ -1,6 +1,6 @@
 const runner = require('../task-runner');
 const { getRobotTask, validateRobotParams } = require('../robot/catalog');
-const { validateBatchId, openBatch, listBatches } = require('../../importgenius/storage/batches');
+const { validateBatchId, openBatch, listBatches, countryDirectoryExists } = require('../../importgenius/storage/batches');
 const { normalizeImportInfoParams } = require('../../importyeti/enrichment/profileUrl');
 const { normalizePilotParams } = require('../enrichment/bridge');
 
@@ -94,7 +94,12 @@ async function getTasks(ctx) {
 
 async function getImportGeniusBatches(ctx) {
   const country = validateCountry(ctx.query?.country);
-  ctx.body = { batches: await listBatches(country, { environment: runner.getEnvironment() }) };
+  const options = { environment: runner.getEnvironment() };
+  const [batches, countryFolderExists] = await Promise.all([
+    listBatches(country, options),
+    countryDirectoryExists(country),
+  ]);
+  ctx.body = { country, countryFolderExists, batches };
 }
 
 async function deleteImportGeniusBatch(ctx) {

@@ -110,4 +110,6 @@ async function main(scrapeArr = []) {
     }
 }
 
-main(scrapeArr);
+if (require.main === module) main(scrapeArr);
+
+module.exports = { main, scrapePage };
