@@ -109,9 +109,55 @@ function pagePath(context, page) {
   const target = path.join(directory, `${page}.json`);
   try {
     const stat = fsSync.lstatSync(target);
-    if (stat.isSymbolicLink() || !stat.isFile()) throw problem('采集页文件不能是符号链接或目录。');
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw Object.assign(problem(`批次第 ${page} 页的 importer 列表文件不是普通文件。`), { code: 'BATCH_PAGE_FILE_INVALID' });
+    }
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
   return target;
+}
+
+function missingPageMessage(context, page) {
+  const relativePath = context.batchId === 'legacy'
+    ? `importer/${context.country}/${page}.json`
+    : `importer/${context.country}/${context.batchId}/${page}.json`;
+  return `批次第 ${page} 页的 importer 列表 JSON 不存在：${relativePath}。请先恢复该文件，或续跑该批次未完成的列表阶段；如果列表阶段已标记完成且文件无法恢复，请新建采集批次后再补详情或入库。`;
+}
+
+async function inspectPageFiles(context, pages = context.pages) {
+  const missing = [];
+  const invalid = [];
+  for (const page of pageNumbers(pages)) {
+    let target;
+    try { target = pagePath(context, page); }
+    catch (error) {
+      if (error.code === 'BATCH_PAGE_FILE_INVALID') { invalid.push(page); continue; }
+      throw error;
+    }
+    try {
+      const stat = await fs.lstat(target);
+      if (stat.isSymbolicLink() || !stat.isFile()) invalid.push(page);
+    } catch (error) {
+      if (error.code === 'ENOENT') missing.push(page);
+      else throw error;
+    }
+  }
+  return { missing, invalid };
+}
+
+async function getMissingPageFiles(context, pages = context.pages) {
+  return (await inspectPageFiles(context, pages)).missing;
+}
+
+async function getInvalidPageFiles(context, pages = context.pages) {
+  return (await inspectPageFiles(context, pages)).invalid;
+}
+
+async function assertBatchPageFiles(context, pages = context.pages) {
+  const { missing, invalid } = await inspectPageFiles(context, pages);
+  if (invalid.length) {
+    throw Object.assign(problem(`批次第 ${invalid[0]} 页的 importer 列表文件不是普通文件，不能读取或续跑。`, 422), { code: 'BATCH_PAGE_FILE_INVALID' });
+  }
+  if (missing.length) throw problem(missingPageMessage(context, missing[0]), 404);
 }
 
 async function readManifest(directory) {
@@ -283,12 +329,14 @@ async function setPageStage(context, page, stage, status, details = {}) {
   });
 }
 
-function summary(manifest, legacy = false) {
+function summary(manifest, legacy = false, missingPageFiles = [], invalidPageFiles = []) {
+  const missing = new Set(missingPageFiles);
+  const invalid = new Set(invalidPageFiles);
   return {
     batchId: manifest.batchId, country: manifest.country, createdAt: manifest.createdAt, updatedAt: manifest.updatedAt,
     environment: manifest.environment, source: manifest.source, legacy, pages: [...manifest.pages], totalPages: manifest.pages.length,
     progress: Object.fromEntries(STAGES.map(stage => [stage, legacy && stage !== 'list' ? null
-      : manifest.pages.filter(page => manifest.pageStates[page][stage].status === 'success').length])),
+      : manifest.pages.filter(page => !missing.has(page) && !invalid.has(page) && (legacy || manifest.pageStates[page][stage].status === 'success')).length])),
   };
 }
 
@@ -313,16 +361,29 @@ async function listBatches(countryValue, options = {}) {
         try {
           validateBatchId(batchId);
           const context = await openBatch(country, batchId, { dataRoot, environment });
-          batches.push(summary(context.manifest));
+          const { missing, invalid } = await inspectPageFiles(context);
+          batches.push({
+            ...summary(context.manifest, false, missing, invalid),
+            missingPageFiles: missing,
+            invalidPageFiles: invalid,
+          });
         } catch (error) { if (error.status !== 409) diagnose(batchId, error); }
       }
     } catch (error) { diagnose(entry.name, error); }
   }
   try {
     const context = await openBatch(country, 'legacy', { dataRoot, environment });
-    batches.push(summary(context.manifest, true));
+    const { missing, invalid } = await inspectPageFiles(context);
+    batches.push({
+      ...summary(context.manifest, true, missing, invalid),
+      missingPageFiles: missing,
+      invalidPageFiles: invalid,
+    });
   } catch (error) { if (error.status !== 404) diagnose('legacy', error); }
   return batches.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '') || b.batchId.localeCompare(a.batchId));
 }
 
-module.exports = { createBatchId, validateBatchId, createBatch, openBatch, deleteBatch, pagePath, setPageStage, listBatches };
+module.exports = {
+  createBatchId, validateBatchId, createBatch, openBatch, deleteBatch, pagePath,
+  getMissingPageFiles, getInvalidPageFiles, assertBatchPageFiles, setPageStage, listBatches,
+};

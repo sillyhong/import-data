@@ -145,9 +145,10 @@ async function fetchImporter(country, scrapeArr = [], options = {}) {
       try {
         existing = await readJsonArray(filePath);
       } catch (error) {
-        if (error.code !== 'ENOENT' || listState?.status === 'success' || listState?.capturedAt || listState?.recovered) {
-          throw new Error(`批次列表 checkpoint 无法读取 ${filePath}；为避免覆盖历史，不会重新抓写，请恢复文件或新建采集批次。原因：${error.message}`);
+        if (error.code !== 'ENOENT') {
+          throw new Error(`批次列表 checkpoint 无法读取 ${filePath}；为避免覆盖或跳过异常文件，已停止续跑。原因：${error.message}`);
         }
+        console.log(`[ImportGenius][${country}][${page}][列表] 批次 checkpoint 缺失；续跑时重新抓取该页。`);
       }
       if (existing) {
         if (listState?.status !== 'success') {
