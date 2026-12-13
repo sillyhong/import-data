@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import moment from 'moment';
-import { Alert, Button, Card, Col, DatePicker, Empty, Input, Row, Space, Spin, Statistic, Table, Typography } from 'antd';
+import { Alert, Button, Card, Col, DatePicker, Empty, Input, message, Row, Space, Spin, Statistic, Table, Tag, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import PageHeading from './PageHeading';
-import { getWebsiteAnalytics } from './API/analytics';
+import { getWebsiteAnalytics, getWebsiteAnalyticsIps, lookupWebsiteAnalyticsGeoIp } from './API/analytics';
 import './Analytics.css';
 const {
   inclusiveRangeDays,
@@ -14,6 +14,8 @@ const {
 const { RangePicker } = DatePicker;
 const { Text } = Typography;
 const DEVICE_LABELS = { desktop: '桌面端', mobile: '手机', tablet: '平板', unknown: '未知设备' };
+const GEO_STATUS_LABELS = { pending: '排队中', processing: '查询中', retry: '稍后重试', resolved: '已匹配', unavailable: '无地域数据' };
+const IS_LOCAL_ANALYTICS = ['localhost', '127.0.0.1'].includes(window.location.hostname);
 const initialRange = () => [moment().subtract(29, 'days').startOf('day'), moment().endOf('day')];
 const count = value => Number(value || 0).toLocaleString('zh-CN');
 
@@ -30,7 +32,16 @@ function Analytics() {
   const [selectingRange, setSelectingRange] = useState(null);
   const [selectingRangeEndpoint, setSelectingRangeEndpoint] = useState(null);
   const [rangeError, setRangeError] = useState('');
+  const [ipTokenInput, setIpTokenInput] = useState(() => window.sessionStorage.getItem('analytics-ip-token') || '');
+  const [ipToken, setIpToken] = useState(() => window.sessionStorage.getItem('analytics-ip-token') || '');
+  const [ipPage, setIpPage] = useState(1);
+  const [ipPageSize, setIpPageSize] = useState(20);
+  const [ipData, setIpData] = useState(null);
+  const [ipLoading, setIpLoading] = useState(false);
+  const [ipError, setIpError] = useState('');
+  const [geoLookupBusyKey, setGeoLookupBusyKey] = useState('');
   const requestVersion = useRef(0);
+  const ipRequestVersion = useRef(0);
   const from = range?.[0]?.format('YYYY-MM-DD');
   const to = range?.[1]?.format('YYYY-MM-DD');
   const visibleData = data?.from === from && data?.to === to ? data : null;
@@ -68,6 +79,25 @@ function Analytics() {
 
   useEffect(() => { load(); }, [load]);
 
+  const loadIps = useCallback(async () => {
+    if (!from || !to || (!ipToken && !IS_LOCAL_ANALYTICS)) return;
+    const version = ipRequestVersion.current + 1;
+    ipRequestVersion.current = version;
+    setIpLoading(true);
+    setIpError('');
+    try {
+      const result = await getWebsiteAnalyticsIps({ from, to, page: ipPage, pageSize: ipPageSize }, ipToken);
+      if (ipRequestVersion.current === version) setIpData(result);
+    } catch (loadError) {
+      if (ipRequestVersion.current === version) setIpError(loadError.message || 'IP 明细读取失败。');
+    } finally {
+      if (ipRequestVersion.current === version) setIpLoading(false);
+    }
+  }, [from, to, ipToken, ipPage, ipPageSize]);
+
+  useEffect(() => { setIpPage(1); }, [from, to]);
+  useEffect(() => { loadIps(); }, [loadIps]);
+
   const daily = useMemo(() => {
     const values = new Map((visibleData?.daily || []).map(item => [item.date, item]));
     const rows = [];
@@ -91,6 +121,79 @@ function Analytics() {
     { title: '来源域名', dataIndex: 'domain', key: 'domain', ellipsis: true, render: value => value || '直接访问' },
     { title: 'PV', dataIndex: 'pv', key: 'pv', width: 90, render: count },
   ];
+  const countryColumns = [
+    { title: '国家/地区', dataIndex: 'country', key: 'country', render: (value, row) => row.code ? value + '（' + row.code + '）' : value },
+    { title: 'PV', dataIndex: 'pv', key: 'pv', width: 80, render: count },
+    { title: 'IP', dataIndex: 'uv', key: 'uv', width: 80, render: count },
+  ];
+  const cityColumns = [
+    { title: '国家 / 省州 / 城市', key: 'location', ellipsis: true, render: (_, row) => [row.country, row.region, row.city].filter(Boolean).join(' · ') },
+    { title: 'PV', dataIndex: 'pv', key: 'pv', width: 70, render: count },
+    { title: 'IP', dataIndex: 'uv', key: 'uv', width: 70, render: count },
+  ];
+  const runGeoLookup = async row => {
+    setGeoLookupBusyKey(row.visitorKey);
+    try {
+      const result = await lookupWebsiteAnalyticsGeoIp(row.visitorKey, ipToken);
+      if (result.status === 'resolved') message.success('IP 地域信息已更新。');
+      else if (result.status === 'unavailable') message.info('DB-IP 暂无该 IP 的国家或城市数据。');
+      else if (result.status === 'quota_paused') message.warning('DB-IP 免费额度已触顶，队列会在暂停结束后继续。');
+      else if (result.status === 'daily_limit_reached') message.warning('已达到系统每日安全额度，稍后会自动继续。');
+      else if (result.status === 'retry_queued') message.warning('本次查询未成功，已加入自动重试队列。');
+      else if (result.status === 'non_public_ip') message.info('该 IP 不是公网地址，不会发送给 DB-IP。');
+      else if (result.status === 'busy') message.info('后台正在处理其他 IP，请稍后刷新。');
+      else if (result.status === 'no_pending') message.info('该 IP 已在查询，或已没有待补地域数据。');
+      else message.error('地域查询暂时失败，请稍后重试。');
+      await Promise.all([load(), loadIps()]);
+    } catch (lookupError) {
+      message.error(lookupError.message || '地域查询失败。');
+    } finally {
+      setGeoLookupBusyKey('');
+    }
+  };
+  const ipColumns = [
+    { title: '访问 IP', dataIndex: 'ip', key: 'ip', width: 150, render: (value, row) => value || ('历史日志待回填（' + row.visitorKey.slice(0, 8) + '）') },
+    { title: '国家', dataIndex: 'country', key: 'country', width: 130, render: (value, row) => value || (row.geoStatus === 'unavailable' ? '未知' : '待查询') },
+    { title: '省 / 州', dataIndex: 'region', key: 'region', width: 130, render: value => value || '—' },
+    { title: '城市', dataIndex: 'city', key: 'city', width: 130, render: value => value || '—' },
+    { title: 'PV', dataIndex: 'pv', key: 'pv', width: 76, render: count },
+    { title: '最近访问', dataIndex: 'lastVisit', key: 'lastVisit', width: 150, render: value => value ? moment(value).format('YYYY-MM-DD HH:mm') : '—' },
+    {
+      title: '归属状态',
+      dataIndex: 'geoStatus',
+      key: 'geoStatus',
+      width: 100,
+      render: value => <Tag color={value === 'resolved' ? 'green' : value === 'retry' ? 'orange' : 'default'}>{GEO_STATUS_LABELS[value] || '未回填'}</Tag>,
+    },
+    {
+      title: '操作',
+      key: 'geoLookupAction',
+      width: 118,
+      fixed: 'right',
+      render: (_, row) => !row.ip || (row.country && row.city) || row.geoStatus === 'processing'
+        ? '—'
+        : <Button
+          size="small"
+          type="link"
+          loading={geoLookupBusyKey === row.visitorKey}
+          disabled={Boolean(geoLookupBusyKey && geoLookupBusyKey !== row.visitorKey)}
+          onClick={() => runGeoLookup(row)}
+        >立即拉取</Button>,
+    },
+  ];
+  const submitIpToken = () => {
+    const value = ipTokenInput.trim();
+    if (!value) {
+      window.sessionStorage.removeItem('analytics-ip-token');
+      setIpToken('');
+      setIpData(null);
+      setIpError('');
+      return;
+    }
+    window.sessionStorage.setItem('analytics-ip-token', value);
+    setIpPage(1);
+    setIpToken(value);
+  };
   const chooseDays = days => {
     setRange([moment().subtract(days - 1, 'days').startOf('day'), moment().endOf('day')]);
     setSelectingRange(null);
@@ -148,7 +251,7 @@ function Analytics() {
           <Button onClick={() => chooseDays(7)}>近 7 天</Button>
           <Button onClick={() => chooseDays(30)}>近 30 天</Button>
           <Button onClick={() => chooseDays(90)}>近 90 天</Button>
-          <Button icon={<ReloadOutlined />} onClick={load} loading={loading}>刷新</Button>
+          <Button icon={<ReloadOutlined />} onClick={() => { load(); loadIps(); }} loading={loading || ipLoading}>刷新</Button>
         </Space>
         <Text className="analytics-filter-note" type="secondary">统计 xyglassaccessories.com 与 www 站点页面访问；PV 排除静态资源、API、socket 和常见爬虫。完整页面请求由 Nginx 记录（包括无 JavaScript 的首次访问），客户端路由切换由页面脚本补充；关闭 JavaScript 时的客户端内部切换无法统计。旧 combined 日志不含 Host，历史值为近似统计，且无法还原历史客户端路由；UV 按客户端 IP 去重。</Text>
       </Card>
@@ -163,12 +266,75 @@ function Analytics() {
       {data?.collector?.lastError === 'missing_host' && <Alert className="analytics-alert" type="error" showIcon message="实时 Nginx 日志缺少 Host 字段" description="为避免混入其他域名的访问，当前记录不会入库。请按 Nginx 示例在 log_format 末尾添加 $http_host，然后重新加载 Nginx。" />}
       {data?.collector?.watching && !data.collector?.healthy && data.collector?.lastError && !['waiting_for_first_log', 'missing_host'].includes(data.collector.lastError) && <Alert className="analytics-alert" type="warning" showIcon message="Nginx 访问采集暂不可用" description="采集器检测到读取或入库问题，会自动重试。" />}
       {data?.collector?.healthy && data.collector?.lastIngestAt && <Alert className="analytics-alert" type="success" showIcon message={`Nginx 日志监听正常 · 最近处理 ${data.collector.lastIngestAt}`} />}
+      {visibleData?.geoLookup?.pending > 0 && <Alert className="analytics-alert" type="info" showIcon message="IP 地域查询排队中" description={'待查 ' + count(visibleData.geoLookup.pending) + ' 个 IP；服务端每 5 分钟查询一个，明细行可立即手动查询。'} />}
+      {visibleData?.geoLookup?.pausedUntil && <Alert className="analytics-alert" type="warning" showIcon message="DB-IP 免费额度触发暂停" description={'预计恢复时间：' + moment(visibleData.geoLookup.pausedUntil).format('YYYY-MM-DD HH:mm') + '。待查 IP 会保留并自动重试。'} />}
 
       <Spin spinning={loading}>
         <Row gutter={[16, 16]} className="analytics-summary-row">
           <Col xs={12} md={8}><Card className="analytics-stat-card" bordered={false}><Statistic title="页面浏览量 · PV" value={count(visibleData?.totals?.pv)} /></Card></Col>
           <Col xs={12} md={8}><Card className="analytics-stat-card" bordered={false}><Statistic title="独立访客 · UV" value={count(visibleData?.totals?.uv)} /></Card></Col>
           <Col xs={24} md={8}><Card className="analytics-stat-card" bordered={false}><Statistic title="平均每位访客浏览页数" value={visibleData?.totals?.uv ? (visibleData.totals.pv / visibleData.totals.uv).toFixed(2) : '0.00'} /></Card></Col>
+        </Row>
+
+        <Card
+          className="analytics-panel"
+          bordered={false}
+          title="访问 IP 与地域"
+          extra={IS_LOCAL_ANALYTICS ? null : <Space wrap>
+            <Input.Password
+              aria-label="IP 分析访问令牌"
+              value={ipTokenInput}
+              onChange={event => setIpTokenInput(event.target.value)}
+              onPressEnter={submitIpToken}
+              placeholder="IP 明细访问令牌"
+              autoComplete="current-password"
+              style={{ width: 210 }}
+            />
+            <Button type="primary" onClick={submitIpToken} loading={ipLoading}>读取 IP 明细</Button>
+          </Space>}
+        >
+          <Text type="secondary" className="analytics-filter-note">
+            系统每 5 分钟自动补查一个缺失地域的 IP；也可在明细行点“立即拉取”即时查询单个 IP。查询遵守每日安全额度。IP 会发送给 DB-IP 免费接口（HTTP），归属是网络位置估算。
+            {' '}<a href="https://db-ip.com" target="_blank" rel="noreferrer">IP Geolocation by DB-IP</a>
+          </Text>
+          {ipError && <Alert className="analytics-alert analytics-ip-alert" type="warning" showIcon message="IP 明细不可用" description={ipError} />}
+          {!IS_LOCAL_ANALYTICS && !ipToken && <Alert className="analytics-alert analytics-ip-alert" type="info" showIcon message="输入 IP 分析令牌后查看明细" description="生产配置需设置 IMPORTGENIUS_ANALYTICS_IP_TOKEN；该令牌只保护 IP 明细和手动地域查询。" />}
+          <Spin spinning={ipLoading}>
+            <Table
+              className="analytics-ip-table"
+              size="small"
+              rowKey="visitorKey"
+              columns={ipColumns}
+              dataSource={ipData?.items || []}
+              scroll={{ x: 1038 }}
+              pagination={{
+                current: ipData?.page || ipPage,
+                pageSize: ipData?.pageSize || ipPageSize,
+                total: ipData?.total || 0,
+                showSizeChanger: true,
+                pageSizeOptions: ['10', '20', '50', '100'],
+                showTotal: total => '共 ' + count(total) + ' 个 IP',
+                onChange: (page, pageSize) => {
+                  setIpPage(page);
+                  setIpPageSize(pageSize);
+                },
+              }}
+              locale={{ emptyText: ipToken || IS_LOCAL_ANALYTICS ? '所选时段暂无 IP 访问' : '输入访问令牌后显示 IP 明细' }}
+            />
+          </Spin>
+        </Card>
+
+        <Row gutter={[16, 16]}>
+          <Col xs={24} xl={9}>
+            <Card className="analytics-panel" bordered={false} title="国家 / 地区">
+              <Table size="small" rowKey={(row, index) => row.code + ':' + row.country + ':' + index} columns={countryColumns} dataSource={visibleData?.countries || []} pagination={false} scroll={{ x: 320 }} locale={{ emptyText: '暂无地域数据' }} />
+            </Card>
+          </Col>
+          <Col xs={24} xl={15}>
+            <Card className="analytics-panel" bordered={false} title="省州 / 城市">
+              <Table size="small" rowKey={(row, index) => [row.countryCode, row.region, row.city, index].join(':')} columns={cityColumns} dataSource={visibleData?.cities || []} pagination={false} scroll={{ x: 420 }} locale={{ emptyText: '暂无城市数据' }} />
+            </Card>
+          </Col>
         </Row>
 
         <Card className="analytics-panel" bordered={false} title="每日访问趋势" extra={<Text type="secondary">按 Asia/Shanghai 日期</Text>}>

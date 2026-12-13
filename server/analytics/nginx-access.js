@@ -6,6 +6,7 @@ const readline = require('readline');
 const zlib = require('zlib');
 const configuration = require('../../config/environment');
 const database = require('../../importgenius/database/db');
+const dbipEnrichment = require('./dbip-enrichment');
 
 const PROJECT_ROOT = path.resolve(__dirname, '../..');
 const SCHEMA_PATH = path.join(PROJECT_ROOT, 'importgenius/database/migrations/003_website_analytics.sql');
@@ -397,8 +398,19 @@ async function saveBatch(sourceKey, filePath, nextOffset, generation, complete, 
         `INSERT IGNORE INTO website_analytics_events
            (event_id, occurred_at, visitor_hash, page_path, referrer_domain, device_type, response_status)
          VALUES ?`,
-        [events]
+        [events.map(event => event.values)]
       );
+      const visitors = events.map(event => event.visitor).filter(Boolean);
+      if (visitors.length) {
+        await connection.query(
+          `INSERT INTO website_analytics_visitors (visitor_hash, ip_address, first_seen_at, last_seen_at)
+           VALUES ?
+           ON DUPLICATE KEY UPDATE ip_address = VALUES(ip_address),
+             first_seen_at = LEAST(first_seen_at, VALUES(first_seen_at)),
+             last_seen_at = GREATEST(last_seen_at, VALUES(last_seen_at))`,
+          [visitors]
+        );
+      }
     }
     await connection.execute(
       `INSERT INTO website_analytics_cursors (source_key, source_path, byte_offset, generation, complete, source_fingerprint, content_fingerprint, tail_hash)
@@ -424,19 +436,17 @@ function eventRow(parsed, secret, sourceFingerprint, lineOffset, rawLine) {
     .update('\0')
     .update(rawLine)
     .digest();
-  return [
-    eventId,
-    parsed.occurredAt.toISOString().slice(0, 19).replace('T', ' '),
-    visitorHash,
-    parsed.pagePath,
-    parsed.referrerDomain,
-    parsed.deviceType,
-    parsed.responseStatus,
-  ];
+  const occurredAt = parsed.occurredAt.toISOString().slice(0, 19).replace('T', ' ');
+  return {
+    values: [eventId, occurredAt, visitorHash, parsed.pagePath, parsed.referrerDomain, parsed.deviceType, parsed.responseStatus],
+    visitor: visitorHash ? [visitorHash, parsed.ip, occurredAt, occurredAt] : null,
+  };
 }
 
 function cursorKeyForMode(sourceKey, mode) {
-  return mode === 'history' ? `history:${sourceKey}` : sourceKey;
+  if (mode === 'history') return `history:${sourceKey}`;
+  if (mode === 'visitor_backfill') return `visitor-backfill:${sourceKey}`;
+  return sourceKey;
 }
 
 async function readCursor(sourceKey) {
@@ -705,7 +715,7 @@ async function performIngestion(mode, { strict = false } = {}) {
     }
     const secret = await ensureSchema();
     const historyComplete = await isHistoryImportComplete();
-    if (strict && historyComplete) {
+    if (strict && mode === 'history' && historyComplete) {
       throw new Error('Historical analytics import has already been completed; this command is intentionally one-time.');
     }
     if (!strict) processingMode = 'live';
@@ -753,8 +763,8 @@ async function performIngestion(mode, { strict = false } = {}) {
       totalEvents += result.events;
       if (!result.caughtUp) throw new Error(`Nginx access log changed during ingestion or has an incomplete line: ${path.basename(file.path)}`);
     }
-    if (strict) await markHistoryImportComplete();
-    else await markLiveCollectionStarted();
+    if (strict && mode === 'history') await markHistoryImportComplete();
+    else if (mode === 'live') await markLiveCollectionStarted();
     lastIngestionError = '';
     initialCatchupComplete = true;
   } catch (error) {
@@ -779,7 +789,7 @@ async function performIngestion(mode, { strict = false } = {}) {
 async function ingestConfiguredLog({ mode = 'live', strict = false } = {}) {
   if (ingestionPromise) {
     ingestionAgain = true;
-    if (mode === 'history') queuedMode = 'history';
+    if (mode !== 'live') queuedMode = mode;
     if (strict) queuedStrict = true;
     return ingestionPromise;
   }
@@ -810,7 +820,10 @@ function scheduleIngestion(delayMs = 500) {
   debounceTimer = setTimeout(() => {
     debounceTimer = null;
     void ensureSchema()
-      .then(() => ingestConfiguredLog({ mode: 'live' }))
+      .then(() => {
+        dbipEnrichment.start();
+        return ingestConfiguredLog({ mode: 'live' });
+      })
       .catch(error => {
         lastIngestionError = 'state_check_failed';
         console.error('[web-analytics] unable to check collector state:', error.message);
@@ -862,7 +875,10 @@ function startCollector() {
     return { enabled: false };
   }
   void ensureSchema()
-    .then(() => ingestConfiguredLog({ mode: 'live' }))
+    .then(() => {
+      dbipEnrichment.start();
+      return ingestConfiguredLog({ mode: 'live' });
+    })
     .catch(error => {
       lastIngestionError = 'initial_catchup_failed';
       console.error('[web-analytics] initial access log catch-up failed:', error.message);
@@ -872,6 +888,7 @@ function startCollector() {
 }
 
 function stopCollector() {
+  dbipEnrichment.stop();
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = null;
   if (watcherRetryTimer) clearTimeout(watcherRetryTimer);
@@ -886,6 +903,10 @@ function stopCollector() {
 
 async function importHistory() {
   return ingestConfiguredLog({ mode: 'history', strict: true });
+}
+
+async function backfillVisitorIps() {
+  return ingestConfiguredLog({ mode: 'visitor_backfill', strict: true });
 }
 
 function localDateUtcBounds(from, to) {
@@ -931,6 +952,30 @@ async function getSummary(from, to) {
      GROUP BY device_type ORDER BY pv DESC, device`,
     [fromSql, toSql]
   );
+  const [countries] = await pool.execute(
+    `SELECT COALESCE(v.country_code, '') AS code,
+            COALESCE(v.country_name, IF(v.geo_status = 'unavailable', '未知', '待查询')) AS country,
+            COUNT(*) AS pv, COUNT(DISTINCT e.visitor_hash) AS uv
+     FROM website_analytics_events e
+     LEFT JOIN website_analytics_visitors v ON v.visitor_hash = e.visitor_hash
+     WHERE e.${where}
+     GROUP BY v.country_code, v.country_name, v.geo_status
+     ORDER BY pv DESC, country LIMIT 20`,
+    [fromSql, toSql]
+  );
+  const [cities] = await pool.execute(
+    `SELECT COALESCE(v.country_code, '') AS countryCode,
+            COALESCE(v.country_name, IF(v.geo_status = 'unavailable', '未知', '待查询')) AS country,
+            COALESCE(v.region_name, '') AS region,
+            COALESCE(v.city_name, IF(v.geo_status = 'unavailable', '未知', '待查询')) AS city,
+            COUNT(*) AS pv, COUNT(DISTINCT e.visitor_hash) AS uv
+     FROM website_analytics_events e
+     LEFT JOIN website_analytics_visitors v ON v.visitor_hash = e.visitor_hash
+     WHERE e.${where}
+     GROUP BY v.country_code, v.country_name, v.region_name, v.city_name, v.geo_status
+     ORDER BY pv DESC, country, region, city LIMIT 30`,
+    [fromSql, toSql]
+  );
   const [collector] = await pool.execute('SELECT MAX(updated_at) AS last_ingest_at FROM website_analytics_cursors');
   const configuredPath = getAccessLogPath();
   let logReadable = false;
@@ -939,6 +984,7 @@ async function getSummary(from, to) {
   }
   const historyComplete = await isHistoryImportComplete();
   const liveStarted = await isLiveCollectionStarted();
+  const geoLookup = await dbipEnrichment.getStatus();
   return {
     from,
     to,
@@ -947,6 +993,16 @@ async function getSummary(from, to) {
     pages: pages.map(row => ({ path: row.path, pv: Number(row.pv), uv: Number(row.uv) })),
     referrers: referrers.map(row => ({ domain: row.domain || '直接访问', pv: Number(row.pv) })),
     devices: devices.map(row => ({ device: row.device, pv: Number(row.pv) })),
+    countries: countries.map(row => ({ code: row.code, country: row.country, pv: Number(row.pv), uv: Number(row.uv) })),
+    cities: cities.map(row => ({
+      countryCode: row.countryCode,
+      country: row.country,
+      region: row.region,
+      city: row.city,
+      pv: Number(row.pv),
+      uv: Number(row.uv),
+    })),
+    geoLookup,
     collector: {
       configured: Boolean(configuredPath),
       watching: Boolean(watcher),
@@ -960,4 +1016,69 @@ async function getSummary(from, to) {
   };
 }
 
-module.exports = { getAccessLogPath, parseCombinedLine, parseNginxTime, validateCombinedLogFiles, combinedLogHasHostField, activeLogHasHostField, ensureSchema, startCollector, stopCollector, importHistory, getSummary };
+async function getIpSummary(from, to, page = 1, pageSize = 20) {
+  await ensureSchema();
+  const pool = database.getPool();
+  const [fromSql, toSql] = localDateUtcBounds(from, to);
+  const where = 'e.occurred_at >= ? AND e.occurred_at < ? AND e.visitor_hash IS NOT NULL';
+  const [totalRows] = await pool.execute(
+    'SELECT COUNT(DISTINCT e.visitor_hash) AS total FROM website_analytics_events e WHERE ' + where,
+    [fromSql, toSql]
+  );
+  const offset = (page - 1) * pageSize;
+  const [rows] = await pool.execute(
+    `SELECT HEX(e.visitor_hash) AS visitorKey, v.ip_address AS ip,
+            v.country_code AS countryCode, v.country_name AS country,
+            v.region_name AS region, v.city_name AS city,
+            COALESCE(v.geo_status, 'pending') AS geoStatus,
+            COUNT(*) AS pv, MAX(e.occurred_at) AS lastVisit
+     FROM website_analytics_events e
+     LEFT JOIN website_analytics_visitors v ON v.visitor_hash = e.visitor_hash
+     WHERE ${where}
+     GROUP BY e.visitor_hash, v.ip_address, v.country_code, v.country_name,
+              v.region_name, v.city_name, v.geo_status
+     ORDER BY pv DESC, lastVisit DESC, ip
+     LIMIT ? OFFSET ?`,
+    [fromSql, toSql, pageSize, offset]
+  );
+  return {
+    from,
+    to,
+    page,
+    pageSize,
+    total: Number(totalRows[0]?.total || 0),
+    items: rows.map(row => ({
+      visitorKey: row.visitorKey,
+      ip: row.ip || '',
+      countryCode: row.countryCode || '',
+      country: row.country || '',
+      region: row.region || '',
+      city: row.city || '',
+      geoStatus: row.geoStatus,
+      pv: Number(row.pv),
+      lastVisit: row.lastVisit,
+    })),
+  };
+}
+
+async function lookupGeoIpNow(visitorKey) {
+  await ensureSchema();
+  return dbipEnrichment.lookupNow(visitorKey);
+}
+
+module.exports = {
+  getAccessLogPath,
+  parseCombinedLine,
+  parseNginxTime,
+  validateCombinedLogFiles,
+  combinedLogHasHostField,
+  activeLogHasHostField,
+  ensureSchema,
+  startCollector,
+  stopCollector,
+  importHistory,
+  backfillVisitorIps,
+  getSummary,
+  getIpSummary,
+  lookupGeoIpNow,
+};

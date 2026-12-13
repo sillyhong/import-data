@@ -49,6 +49,7 @@ IMPORTGENIUS_PRODUCTION_DB_PASSWORD="replace#this-password"
 | `IMPORTGENIUS_RETRY_ATTEMPTS` | `4` | ImportGenius 暂时性请求/数据库错误的总尝试次数，包含首次执行 |
 | `IMPORTGENIUS_COUNTRY` | `usa` | 直接运行历史单独入库脚本时的国家；任务页与 CLI 显式参数不受此项覆盖 |
 | IMPORTGENIUS_ANALYTICS_ACCESS_LOG | 未配置时关闭 | ImportGenius 访问分析使用的 Nginx combined 格式日志绝对路径；实时采集要求日志行包含 `$http_host`，且只接收目标站点 Host。建议使用域名专属日志。API 启动时补读日志，之后监听目录变更，并支持同名前缀轮转及 `.gz` 文件 |
+| IMPORTGENIUS_ANALYTICS_IP_TOKEN | 生产环境必填 | 保护访问分析中的原始 IP 明细和手动地域查询接口；在分析页输入此值。汇总接口仍使用 `TASK_CONTROL_TOKEN` |
 | `IMPORTYETI_DB_CONNECTION_LIMIT` | `10` | ImportYeti 连接池上限 |
 | `IMPORTYETI_DELAY_MS` | `3000` | ImportYeti 请求间隔，至少 2000 ms |
 | `IMPORTYETI_TIMEOUT_MS` | `25000` | ImportYeti 请求超时，至少 10000 ms |

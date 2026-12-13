@@ -22,6 +22,12 @@ npm ci --include=dev
 
 一次启动前后端可用 `npm run start:all:dev`（本地配置）或 `npm run start:all:prod`（生产配置）。两者都在 8080 启动 React 开发服务器，并在 8081 启动对应环境的 API，适合本机联调。
 
+#### 访问来源与 IP 地域分析
+
+`/app/analytics` 保存访问 IP 及其 HMAC 访客标识，并异步通过 DB-IP 免费 API 补充国家、省州和城市。后台启动后每 5 分钟最多查询一个待处理 IP，滚动 24 小时安全上限 450 次；IP 明细行也可手动立即查询。自动与手动查询共用配额和数据库锁，额度错误会暂停 24 小时并保留待查队列。DB-IP 免费 API 使用 HTTP，查询 IP 会发送给 DB-IP；地域结果是 IP 网络位置估算。页面保留 DB-IP 来源链接。
+
+生产汇总数据继续使用 `TASK_CONTROL_TOKEN`；原始 IP 明细和手动查询使用 `IMPORTGENIUS_ANALYTICS_IP_TOKEN`。后者需写入 `config/.prod.importgenius`，长度至少 32 个字符，并在分析页输入。历史访问日志仍在服务器时，可执行 `TASK_ENV=production npm run analytics:backfill-ip` 回填旧事件的 IP；日志已轮转或删除后无法还原。
+
 #### 手机浏览与导航收起
 
 PC 默认保留原有展开侧栏和表格布局，可点击侧栏“工作空间”右侧的收起按钮完整隐藏导航，再通过“展开导航”恢复；PC 的收起状态保存在当前浏览器。小于 992px 时导航改为默认隐藏的抽屉，点击顶部菜单按钮打开，选择页面或点击关闭/遮罩后收起，不占用内容宽度。

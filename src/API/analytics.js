@@ -19,6 +19,43 @@ export async function getWebsiteAnalytics(params = {}, token = '') {
   return body;
 }
 
+export async function getWebsiteAnalyticsIps(params = {}, token = '') {
+  const query = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') query.set(key, String(value));
+  });
+  const response = await fetch(prefix + '/analytics/ips?' + query, {
+    cache: 'no-store',
+    headers: { 'X-Analytics-IP-Token': token },
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(body.error || ('IP 明细读取失败（HTTP ' + response.status + '）'));
+    error.status = response.status;
+    throw error;
+  }
+  return body;
+}
+
+export async function lookupWebsiteAnalyticsGeoIp(visitorKey, token = '') {
+  const response = await fetch(prefix + '/analytics/geoip/lookup', {
+    method: 'POST',
+    cache: 'no-store',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Analytics-IP-Token': token,
+    },
+    body: JSON.stringify({ visitorKey }),
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(body.error || ('地域查询失败（HTTP ' + response.status + '）'));
+    error.status = response.status;
+    throw error;
+  }
+  return body;
+}
+
 export function recordPageView(pathname, { referrer = '' } = {}) {
   if (typeof pathname !== 'string' || !/^\/app(?:\/|$)/.test(pathname)) return;
   const query = new URLSearchParams({ path: pathname });

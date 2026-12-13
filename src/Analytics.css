@@ -5,6 +5,9 @@
 .analytics-filter .ant-card-body { display: flex; flex-direction: column; gap: 10px; }
 .analytics-filter-note { font-size: 12px; }
 .analytics-alert { border-radius: 10px; }
+.analytics-ip-alert { margin-top: 12px; }
+.analytics-ip-table { margin-top: 12px; }
+.analytics-ip-table .ant-table-cell { white-space: nowrap; }
 .analytics-summary-row .ant-statistic-title { color: #718198; font-size: 12px; }
 .analytics-summary-row .ant-statistic-content { color: #19385d; font-size: 28px; font-weight: 650; }
 .analytics-panel .ant-card-head { min-height: 52px; border-bottom-color: #edf1f5; }

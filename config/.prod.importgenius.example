@@ -11,6 +11,8 @@ IMPORTGENIUS_COUNTRY=usa
 
 # Dedicated Nginx log for xyglassaccessories.com; see docs/website-analytics-nginx.conf.example.
 IMPORTGENIUS_ANALYTICS_ACCESS_LOG=/var/log/nginx/xyglassaccessories.com.access.log
+# Required for raw IP details in /app/analytics; use a long random secret.
+IMPORTGENIUS_ANALYTICS_IP_TOKEN="replace-with-a-long-random-token"
 
 # Required for production analytics summary reads; optional for Robot detail reads according to its setting.
 # Task execution controls do not use this token. External env takes priority.

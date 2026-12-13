@@ -56,6 +56,8 @@ router.get('/getImportyeti/shipments', importYetiController.getImportYetiShipmen
 router.get('/getImportyeti/entities', importYetiController.getImportYetiEntities)
 router.get('/analytics/page-view', analyticsController.pageView)
 router.get('/analytics/summary', analyticsController.summary)
+router.get('/analytics/ips', analyticsController.ipSummary)
+router.post('/analytics/geoip/lookup', analyticsController.lookupGeoIpNow)
 router.get('/tasks', taskController.getTasks)
 router.get('/tasks/importgenius/batches', taskController.getImportGeniusBatches)
 router.post('/tasks/importgenius/batches/delete', taskController.deleteImportGeniusBatch)

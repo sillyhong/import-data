@@ -41,3 +41,32 @@ CREATE TABLE IF NOT EXISTS website_analytics_state (
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (state_key)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS website_analytics_visitors (
+  visitor_hash BINARY(32) NOT NULL,
+  ip_address VARCHAR(45) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  first_seen_at DATETIME NOT NULL,
+  last_seen_at DATETIME NOT NULL,
+  country_code VARCHAR(2) CHARACTER SET ascii COLLATE ascii_bin NULL,
+  country_name VARCHAR(128) NULL,
+  region_name VARCHAR(128) NULL,
+  city_name VARCHAR(128) NULL,
+  geo_status ENUM('pending', 'processing', 'retry', 'resolved', 'unavailable') NOT NULL DEFAULT 'pending',
+  geo_attempts SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+  geo_last_attempt_at DATETIME NULL,
+  geo_retry_after DATETIME NULL,
+  geo_error VARCHAR(128) NULL,
+  geo_updated_at DATETIME NULL,
+  PRIMARY KEY (visitor_hash),
+  KEY idx_website_analytics_visitors_ip (ip_address),
+  KEY idx_website_analytics_visitors_geo_queue (geo_status, geo_retry_after, first_seen_at),
+  KEY idx_website_analytics_visitors_last_seen (last_seen_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS website_analytics_geoip_requests (
+  request_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  requested_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  outcome VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL DEFAULT 'requested',
+  PRIMARY KEY (request_id),
+  KEY idx_website_analytics_geoip_requests_time (requested_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
