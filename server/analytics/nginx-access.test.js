@@ -4,7 +4,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
-const { parseCombinedLine, validateCombinedLogFiles, combinedLogHasHostField, activeLogHasHostField, collectNewVisitorHashes } = require('./nginx-access');
+const database = require('../../importgenius/database/db');
+const analytics = require('./nginx-access');
+const { parseCombinedLine, validateCombinedLogFiles, combinedLogHasHostField, activeLogHasHostField, collectNewVisitorHashes } = analytics;
 
 const mobile = 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148';
 const timestamp = '[06/Dec/2026:12:00:00 +0800]';
@@ -123,4 +125,63 @@ test('history preflight propagates gzip read errors and accepts valid gzip logs'
   const corruptPath = path.join(directory, 'access.log-20261205.gz');
   fs.writeFileSync(corruptPath, Buffer.from('not a gzip stream'));
   await assert.rejects(validateCombinedLogFiles([{ path: corruptPath, compressed: true }]));
+});
+
+test('analytics page, source, and IP pagination use safe integer SQL limits', async () => {
+  const originalGetPool = database.getPool;
+  const queries = [];
+  const connection = {
+    async query() { return [[]]; },
+    async execute(sql) {
+      if (sql.includes('SELECT secret_value FROM website_analytics_secrets')) return [[{ secret_value: 'a'.repeat(64) }]];
+      return [[]];
+    },
+    release() {},
+  };
+  const pool = {
+    getConnection: async () => connection,
+    async execute(sql, params = []) {
+      queries.push({ sql, params });
+      if (sql.includes('AS referrer_groups')) return [[{ total: 1 }]];
+      if (sql.includes('AS geo_groups')) return [[{ total: 0 }]];
+      if (sql.includes('COUNT(DISTINCT BINARY page_path)')) return [[{ total: 1 }]];
+      if (sql.includes('SELECT MIN(page_path)')) return [[{ path: '/home', pv: 4, uv: 2 }]];
+      if (sql.includes('SELECT referrer_domain AS domain')) return [[{ domain: 'search.example', pv: 2, uv: 1 }]];
+      if (sql.includes('SELECT v.country_code AS countryCode')) return [[]];
+      if (sql.includes('COUNT(DISTINCT e.visitor_hash)')) return [[{ total: 0 }]];
+      if (sql.includes('SELECT HEX(e.visitor_hash)')) return [[]];
+      throw new Error(`Unexpected analytics query in pagination test: ${sql}`);
+    },
+  };
+  database.getPool = () => pool;
+
+  try {
+    const paths = await analytics.getPagePaths('2026-12-06', '2026-12-13', '', 2, 10);
+    const pageQuery = queries.find(query => query.sql.includes('SELECT MIN(page_path)'));
+    assert.equal(paths.total, 1);
+    assert.match(pageQuery.sql, /LIMIT 10 OFFSET 10/);
+    assert.equal(pageQuery.params.length, 2);
+
+    queries.length = 0;
+    await analytics.getPagePathSources('2026-12-06', '2026-12-13', '/home', {
+      referrerPage: 1,
+      referrerPageSize: 10,
+      geoPage: 2,
+      geoPageSize: 20,
+    });
+    const referrerQuery = queries.find(query => query.sql.includes('SELECT referrer_domain AS domain'));
+    const geographyQuery = queries.find(query => query.sql.includes('SELECT v.country_code AS countryCode'));
+    assert.match(referrerQuery.sql, /LIMIT 10 OFFSET 0/);
+    assert.match(geographyQuery.sql, /LIMIT 20 OFFSET 20/);
+    assert.equal(referrerQuery.params.length, 3);
+    assert.equal(geographyQuery.params.length, 3);
+
+    queries.length = 0;
+    await analytics.getIpSummary('2026-12-06', '2026-12-13', 2, 10);
+    const ipQuery = queries.find(query => query.sql.includes('SELECT HEX(e.visitor_hash)'));
+    assert.match(ipQuery.sql, /LIMIT 10 OFFSET 10/);
+    assert.equal(ipQuery.params.length, 2);
+  } finally {
+    database.getPool = originalGetPool;
+  }
 });

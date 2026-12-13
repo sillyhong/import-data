@@ -138,8 +138,7 @@ async function checkQuota(connection, requestedSize = 1) {
     const [slotRows] = await connection.execute(
       'SELECT requested_at FROM website_analytics_geoip_requests ' +
       'WHERE requested_at >= UTC_TIMESTAMP() - INTERVAL 24 HOUR ' +
-      'ORDER BY requested_at ASC LIMIT 1 OFFSET ?',
-      [waitForSlots - 1]
+      `ORDER BY requested_at ASC LIMIT 1 OFFSET ${waitForSlots - 1}`
     );
     const oldestNeeded = fromSqlUtc(slotRows[0]?.requested_at);
     if (oldestNeeded) nextAvailableAt = new Date(oldestNeeded.getTime() + ROLLING_QUOTA_MS + 60_000);
@@ -229,8 +228,11 @@ async function claimNextBatch(connection, requestedSize = BACKFILL_BATCH_SIZE) {
       return { pausedUntil: pauseUntil };
     }
 
-    const quota = await checkQuota(connection, Math.min(requestedSize, BACKFILL_BATCH_SIZE));
-    const batchLimit = Math.min(requestedSize, BACKFILL_BATCH_SIZE, quota.remaining);
+    const desiredSize = Number.isSafeInteger(requestedSize)
+      ? Math.max(1, Math.min(requestedSize, BACKFILL_BATCH_SIZE))
+      : BACKFILL_BATCH_SIZE;
+    const quota = await checkQuota(connection, desiredSize);
+    const batchLimit = Math.min(desiredSize, quota.remaining);
     if (!batchLimit) {
       await connection.commit();
       return { quotaLimited: true, nextAvailableAt: quota.nextAvailableAt };
@@ -241,8 +243,7 @@ async function claimNextBatch(connection, requestedSize = BACKFILL_BATCH_SIZE) {
       'WHERE (country_code IS NULL OR country_name IS NULL OR city_name IS NULL) AND (' +
       "(geo_status IN ('pending', 'retry') AND (geo_retry_after IS NULL OR geo_retry_after <= UTC_TIMESTAMP())) " +
       "OR (geo_status = 'processing' AND geo_last_attempt_at < UTC_TIMESTAMP() - INTERVAL 10 MINUTE)) " +
-      'ORDER BY first_seen_at ASC LIMIT ? FOR UPDATE',
-      [batchLimit]
+      `ORDER BY first_seen_at ASC LIMIT ${batchLimit} FOR UPDATE`
     );
     if (!rows.length) {
       await connection.commit();

@@ -939,6 +939,15 @@ function localDateUtcBounds(from, to) {
   return [sql(fromDate), sql(toDate)];
 }
 
+function paginationClause(page, pageSize) {
+  if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(pageSize) || pageSize < 1) {
+    throw new Error('Analytics pagination values must be positive safe integers.');
+  }
+  const offset = (page - 1) * pageSize;
+  if (!Number.isSafeInteger(offset)) throw new Error('Analytics pagination offset is out of range.');
+  return `LIMIT ${pageSize} OFFSET ${offset}`;
+}
+
 async function getSummary(from, to) {
   await ensureSchema();
   const pool = database.getPool();
@@ -1053,13 +1062,12 @@ async function getPagePaths(from, to, search = '', page = 1, pageSize = 20) {
     `SELECT COUNT(DISTINCT BINARY page_path) AS total FROM website_analytics_events WHERE ${where}`,
     params
   );
-  const offset = (page - 1) * pageSize;
   const [rows] = await pool.execute(
     `SELECT MIN(page_path) AS path, COUNT(*) AS pv, COUNT(DISTINCT visitor_hash) AS uv
      FROM website_analytics_events WHERE ${where}
      GROUP BY BINARY page_path ORDER BY pv DESC, path
-     LIMIT ? OFFSET ?`,
-    [...params, pageSize, offset]
+     ${paginationClause(page, pageSize)}`,
+    params
   );
   return {
     from,
@@ -1077,7 +1085,8 @@ async function getPagePathSources(from, to, pagePath, options = {}) {
   const pool = database.getPool();
   const [fromSql, toSql] = localDateUtcBounds(from, to);
   const { referrerPage = 1, referrerPageSize = 20, geoPage = 1, geoPageSize = 20 } = options;
-  const offset = (page, pageSize) => (page - 1) * pageSize;
+  const referrerPagination = paginationClause(referrerPage, referrerPageSize);
+  const geoPagination = paginationClause(geoPage, geoPageSize);
   const eventWhere = 'occurred_at >= ? AND occurred_at < ? AND BINARY page_path = BINARY ?';
   const eventParams = [fromSql, toSql, pagePath];
 
@@ -1112,8 +1121,8 @@ async function getPagePathSources(from, to, pagePath, options = {}) {
               COUNT(*) AS pv, COUNT(DISTINCT visitor_hash) AS uv
        FROM website_analytics_events WHERE ${eventWhere}
        GROUP BY referrer_domain ORDER BY pv DESC, domain
-       LIMIT ? OFFSET ?`,
-      [...eventParams, referrerPageSize, offset(referrerPage, referrerPageSize)]
+       ${referrerPagination}`,
+      eventParams
     ),
     pool.execute(
       `SELECT v.country_code AS countryCode, v.country_name AS country,
@@ -1129,8 +1138,8 @@ async function getPagePathSources(from, to, pagePath, options = {}) {
        GROUP BY v.country_code, v.country_name, COALESCE(NULLIF(v.region_name, ''), ''),
                 COALESCE(NULLIF(v.city_name, ''), '城市未知')
        ORDER BY pv DESC, country, region, city
-       LIMIT ? OFFSET ?`,
-      [...eventParams, geoPageSize, offset(geoPage, geoPageSize)]
+       ${geoPagination}`,
+      eventParams
     ),
   ]);
 
@@ -1169,7 +1178,6 @@ async function getIpSummary(from, to, page = 1, pageSize = 20) {
     'SELECT COUNT(DISTINCT e.visitor_hash) AS total FROM website_analytics_events e WHERE ' + where,
     [fromSql, toSql]
   );
-  const offset = (page - 1) * pageSize;
   const [rows] = await pool.execute(
     `SELECT HEX(e.visitor_hash) AS visitorKey, v.ip_address AS ip,
             v.country_code AS countryCode, v.country_name AS country,
@@ -1182,8 +1190,8 @@ async function getIpSummary(from, to, page = 1, pageSize = 20) {
      GROUP BY e.visitor_hash, v.ip_address, v.country_code, v.country_name,
               v.region_name, v.city_name, v.geo_status
      ORDER BY pv DESC, lastVisit DESC, ip
-     LIMIT ? OFFSET ?`,
-    [fromSql, toSql, pageSize, offset]
+     ${paginationClause(page, pageSize)}`,
+    [fromSql, toSql]
   );
   return {
     from,
