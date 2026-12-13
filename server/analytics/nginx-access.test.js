@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
-const { parseCombinedLine, validateCombinedLogFiles, combinedLogHasHostField, activeLogHasHostField } = require('./nginx-access');
+const { parseCombinedLine, validateCombinedLogFiles, combinedLogHasHostField, activeLogHasHostField, collectNewVisitorHashes } = require('./nginx-access');
 
 const mobile = 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148';
 const timestamp = '[06/Dec/2026:12:00:00 +0800]';
@@ -21,6 +21,19 @@ test('history mode accepts shared combined records and groups public locale rout
   assert.equal(event.responseStatus, 200);
   assert.equal(event.referrerDomain, 'search.example');
   assert.equal(Object.hasOwn(event, 'rawLine'), false);
+});
+
+test('immediate geo lookup queues only newly inserted visitors, not revisits to pending IPs', () => {
+  const existingPendingHash = Buffer.alloc(32, 1);
+  const newHash = Buffer.alloc(32, 2);
+  const queued = collectNewVisitorHashes([
+    [existingPendingHash, '8.8.8.8', '2026-12-06 12:00:00', '2026-12-06 12:00:00'],
+    [newHash, '1.1.1.1', '2026-12-06 12:01:00', '2026-12-06 12:01:00'],
+    [newHash, '1.1.1.1', '2026-12-06 12:02:00', '2026-12-06 12:02:00'],
+  ], [existingPendingHash]);
+
+  assert.equal(queued.length, 1);
+  assert.equal(queued[0].toString('hex'), newHash.toString('hex'));
 });
 
 test('live mode counts full document loads and client route beacons', () => {

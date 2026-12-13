@@ -389,7 +389,20 @@ async function validateCombinedLogFiles(files) {
   return nonEmptyFiles > 0;
 }
 
-async function saveBatch(sourceKey, filePath, nextOffset, generation, complete, sourceFingerprint, contentFingerprint, tailHash, events) {
+function collectNewVisitorHashes(visitors, existingHashes) {
+  const existing = new Set((existingHashes || []).map(hash => Buffer.isBuffer(hash) ? hash.toString('hex') : String(hash)));
+  const newVisitors = new Map();
+  for (const visitor of visitors || []) {
+    const hash = visitor?.[0];
+    if (Buffer.isBuffer(hash) && hash.length === 32 && !existing.has(hash.toString('hex'))) {
+      newVisitors.set(hash.toString('hex'), hash);
+    }
+  }
+  return [...newVisitors.values()];
+}
+
+async function saveBatch(sourceKey, filePath, nextOffset, generation, complete, sourceFingerprint, contentFingerprint, tailHash, events, { triggerImmediateLookup = false } = {}) {
+  let newVisitorHashes = [];
   const connection = await database.getPool().getConnection();
   try {
     await connection.beginTransaction();
@@ -402,6 +415,13 @@ async function saveBatch(sourceKey, filePath, nextOffset, generation, complete, 
       );
       const visitors = events.map(event => event.visitor).filter(Boolean);
       if (visitors.length) {
+        if (triggerImmediateLookup) {
+          const [existingRows] = await connection.query(
+            'SELECT visitor_hash FROM website_analytics_visitors WHERE visitor_hash IN (?) FOR UPDATE',
+            [visitors.map(visitor => visitor[0])]
+          );
+          newVisitorHashes = collectNewVisitorHashes(visitors, existingRows.map(row => row.visitor_hash));
+        }
         await connection.query(
           `INSERT INTO website_analytics_visitors (visitor_hash, ip_address, first_seen_at, last_seen_at)
            VALUES ?
@@ -425,6 +445,7 @@ async function saveBatch(sourceKey, filePath, nextOffset, generation, complete, 
   } finally {
     connection.release();
   }
+  if (newVisitorHashes.length) dbipEnrichment.enqueueImmediate(newVisitorHashes);
 }
 
 function eventRow(parsed, secret, sourceFingerprint, lineOffset, rawLine) {
@@ -520,6 +541,7 @@ async function firstLine(handle, fileSize) {
 
 async function ingestPlainFile(filePath, secret, mode) {
   const handle = await fs.promises.open(filePath, 'r');
+  const triggerImmediateLookup = mode === 'live' && initialCatchupComplete && filePath === getAccessLogPath();
   let eventCount = 0;
   let caughtUp = true;
   try {
@@ -580,7 +602,7 @@ async function ingestPlainFile(filePath, secret, mode) {
           await verifyFileRange(handle, chunkStartOffset + savedChunkPosition, consumed);
           const nextTail = tailWindow(previousTail, consumed);
           const tailHash = hashTailBuffer(nextTail, secret);
-          await saveBatch(sourceKey, filePath, nextOffset, generation, false, sourceFingerprint, '', tailHash, events);
+          await saveBatch(sourceKey, filePath, nextOffset, generation, false, sourceFingerprint, '', tailHash, events, { triggerImmediateLookup });
           eventCount += events.length;
           offset = nextOffset;
           previousTail = nextTail;
@@ -594,7 +616,7 @@ async function ingestPlainFile(filePath, secret, mode) {
       await verifyFileRange(handle, chunkStartOffset + savedChunkPosition, consumed);
       const nextTail = tailWindow(previousTail, consumed);
       const tailHash = hashTailBuffer(nextTail, secret);
-      await saveBatch(sourceKey, filePath, nextOffset, generation, false, sourceFingerprint, '', tailHash, events);
+      await saveBatch(sourceKey, filePath, nextOffset, generation, false, sourceFingerprint, '', tailHash, events, { triggerImmediateLookup });
       eventCount += events.length;
       offset = nextOffset;
       previousTail = nextTail;
@@ -1016,6 +1038,128 @@ async function getSummary(from, to) {
   };
 }
 
+async function getPagePaths(from, to, search = '', page = 1, pageSize = 20) {
+  await ensureSchema();
+  const pool = database.getPool();
+  const [fromSql, toSql] = localDateUtcBounds(from, to);
+  const conditions = ['occurred_at >= ?', 'occurred_at < ?'];
+  const params = [fromSql, toSql];
+  if (search) {
+    conditions.push('LOCATE(?, page_path) > 0');
+    params.push(search);
+  }
+  const where = conditions.join(' AND ');
+  const [totalRows] = await pool.execute(
+    `SELECT COUNT(DISTINCT BINARY page_path) AS total FROM website_analytics_events WHERE ${where}`,
+    params
+  );
+  const offset = (page - 1) * pageSize;
+  const [rows] = await pool.execute(
+    `SELECT MIN(page_path) AS path, COUNT(*) AS pv, COUNT(DISTINCT visitor_hash) AS uv
+     FROM website_analytics_events WHERE ${where}
+     GROUP BY BINARY page_path ORDER BY pv DESC, path
+     LIMIT ? OFFSET ?`,
+    [...params, pageSize, offset]
+  );
+  return {
+    from,
+    to,
+    search,
+    page,
+    pageSize,
+    total: Number(totalRows[0]?.total || 0),
+    items: rows.map(row => ({ path: row.path, pv: Number(row.pv), uv: Number(row.uv) })),
+  };
+}
+
+async function getPagePathSources(from, to, pagePath, options = {}) {
+  await ensureSchema();
+  const pool = database.getPool();
+  const [fromSql, toSql] = localDateUtcBounds(from, to);
+  const { referrerPage = 1, referrerPageSize = 20, geoPage = 1, geoPageSize = 20 } = options;
+  const offset = (page, pageSize) => (page - 1) * pageSize;
+  const eventWhere = 'occurred_at >= ? AND occurred_at < ? AND BINARY page_path = BINARY ?';
+  const eventParams = [fromSql, toSql, pagePath];
+
+  const [referrerTotals, geoTotals] = await Promise.all([
+    pool.execute(
+      `SELECT COUNT(*) AS total FROM (
+         SELECT referrer_domain FROM website_analytics_events WHERE ${eventWhere}
+         GROUP BY referrer_domain
+       ) AS referrer_groups`,
+      eventParams
+    ),
+    pool.execute(
+      `SELECT COUNT(*) AS total FROM (
+         SELECT v.country_code, v.country_name, COALESCE(NULLIF(v.region_name, ''), '') AS region_name,
+                COALESCE(NULLIF(v.city_name, ''), '城市未知') AS city_name
+         FROM website_analytics_events e
+         INNER JOIN website_analytics_visitors v ON v.visitor_hash = e.visitor_hash
+         WHERE e.${eventWhere}
+           AND v.geo_status = 'resolved'
+           AND v.country_code IS NOT NULL
+           AND v.country_name IS NOT NULL
+         GROUP BY v.country_code, v.country_name, COALESCE(NULLIF(v.region_name, ''), ''),
+                  COALESCE(NULLIF(v.city_name, ''), '城市未知')
+       ) AS geo_groups`,
+      eventParams
+    ),
+  ]);
+
+  const [referrerRows, geoRows] = await Promise.all([
+    pool.execute(
+      `SELECT referrer_domain AS domain,
+              COUNT(*) AS pv, COUNT(DISTINCT visitor_hash) AS uv
+       FROM website_analytics_events WHERE ${eventWhere}
+       GROUP BY referrer_domain ORDER BY pv DESC, domain
+       LIMIT ? OFFSET ?`,
+      [...eventParams, referrerPageSize, offset(referrerPage, referrerPageSize)]
+    ),
+    pool.execute(
+      `SELECT v.country_code AS countryCode, v.country_name AS country,
+              COALESCE(NULLIF(v.region_name, ''), '') AS region,
+              COALESCE(NULLIF(v.city_name, ''), '城市未知') AS city,
+              COUNT(*) AS pv, COUNT(DISTINCT e.visitor_hash) AS uv
+       FROM website_analytics_events e
+       INNER JOIN website_analytics_visitors v ON v.visitor_hash = e.visitor_hash
+       WHERE e.${eventWhere}
+         AND v.geo_status = 'resolved'
+         AND v.country_code IS NOT NULL
+         AND v.country_name IS NOT NULL
+       GROUP BY v.country_code, v.country_name, COALESCE(NULLIF(v.region_name, ''), ''),
+                COALESCE(NULLIF(v.city_name, ''), '城市未知')
+       ORDER BY pv DESC, country, region, city
+       LIMIT ? OFFSET ?`,
+      [...eventParams, geoPageSize, offset(geoPage, geoPageSize)]
+    ),
+  ]);
+
+  return {
+    from,
+    to,
+    path: pagePath,
+    referrers: {
+      page: referrerPage,
+      pageSize: referrerPageSize,
+      total: Number(referrerTotals[0][0]?.total || 0),
+      items: referrerRows[0].map(row => ({ domain: row.domain || '', pv: Number(row.pv), uv: Number(row.uv) })),
+    },
+    geographies: {
+      page: geoPage,
+      pageSize: geoPageSize,
+      total: Number(geoTotals[0][0]?.total || 0),
+      items: geoRows[0].map(row => ({
+        countryCode: row.countryCode,
+        country: row.country,
+        region: row.region,
+        city: row.city,
+        pv: Number(row.pv),
+        uv: Number(row.uv),
+      })),
+    },
+  };
+}
+
 async function getIpSummary(from, to, page = 1, pageSize = 20) {
   await ensureSchema();
   const pool = database.getPool();
@@ -1070,6 +1214,7 @@ module.exports = {
   getAccessLogPath,
   parseCombinedLine,
   parseNginxTime,
+  collectNewVisitorHashes,
   validateCombinedLogFiles,
   combinedLogHasHostField,
   activeLogHasHostField,
@@ -1079,6 +1224,8 @@ module.exports = {
   importHistory,
   backfillVisitorIps,
   getSummary,
+  getPagePaths,
+  getPagePathSources,
   getIpSummary,
   lookupGeoIpNow,
 };

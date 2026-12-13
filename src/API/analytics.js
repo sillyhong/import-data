@@ -19,6 +19,42 @@ export async function getWebsiteAnalytics(params = {}, token = '') {
   return body;
 }
 
+export async function getWebsiteAnalyticsPaths(params = {}, token = '') {
+  const query = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') query.set(key, String(value));
+  });
+  const response = await fetch(`${prefix}/analytics/pages?${query}`, {
+    cache: 'no-store',
+    headers: token ? { 'X-Task-Control-Token': token } : {},
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(body.error || `页面路径读取失败（HTTP ${response.status}）`);
+    error.status = response.status;
+    throw error;
+  }
+  return body;
+}
+
+export async function getWebsiteAnalyticsPathSources(params = {}, token = '') {
+  const query = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') query.set(key, String(value));
+  });
+  const response = await fetch(`${prefix}/analytics/page-sources?${query}`, {
+    cache: 'no-store',
+    headers: token ? { 'X-Task-Control-Token': token } : {},
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(body.error || `页面来源读取失败（HTTP ${response.status}）`);
+    error.status = response.status;
+    throw error;
+  }
+  return body;
+}
+
 export async function getWebsiteAnalyticsIps(params = {}, token = '') {
   const query = new URLSearchParams();
   Object.entries(params).forEach(([key, value]) => {

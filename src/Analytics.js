@@ -3,7 +3,13 @@ import moment from 'moment';
 import { Alert, Button, Card, Col, DatePicker, Empty, Input, message, Row, Space, Spin, Statistic, Table, Tag, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import PageHeading from './PageHeading';
-import { getWebsiteAnalytics, getWebsiteAnalyticsIps, lookupWebsiteAnalyticsGeoIp } from './API/analytics';
+import {
+  getWebsiteAnalytics,
+  getWebsiteAnalyticsIps,
+  getWebsiteAnalyticsPaths,
+  getWebsiteAnalyticsPathSources,
+  lookupWebsiteAnalyticsGeoIp,
+} from './API/analytics';
 import './Analytics.css';
 const {
   inclusiveRangeDays,
@@ -40,8 +46,25 @@ function Analytics() {
   const [ipLoading, setIpLoading] = useState(false);
   const [ipError, setIpError] = useState('');
   const [geoLookupBusyKey, setGeoLookupBusyKey] = useState('');
+  const [pathSearchInput, setPathSearchInput] = useState('');
+  const [pathSearch, setPathSearch] = useState('');
+  const [pathPage, setPathPage] = useState(1);
+  const [pathPageSize, setPathPageSize] = useState(20);
+  const [pathData, setPathData] = useState(null);
+  const [pathLoading, setPathLoading] = useState(false);
+  const [pathError, setPathError] = useState('');
+  const [selectedPath, setSelectedPath] = useState('');
+  const [pathSources, setPathSources] = useState(null);
+  const [pathSourcesLoading, setPathSourcesLoading] = useState(false);
+  const [pathSourcesError, setPathSourcesError] = useState('');
+  const [referrerPage, setReferrerPage] = useState(1);
+  const [referrerPageSize, setReferrerPageSize] = useState(20);
+  const [geoPage, setGeoPage] = useState(1);
+  const [geoPageSize, setGeoPageSize] = useState(20);
   const requestVersion = useRef(0);
   const ipRequestVersion = useRef(0);
+  const pathRequestVersion = useRef(0);
+  const pathSourcesRequestVersion = useRef(0);
   const from = range?.[0]?.format('YYYY-MM-DD');
   const to = range?.[1]?.format('YYYY-MM-DD');
   const visibleData = data?.from === from && data?.to === to ? data : null;
@@ -98,6 +121,65 @@ function Analytics() {
   useEffect(() => { setIpPage(1); }, [from, to]);
   useEffect(() => { loadIps(); }, [loadIps]);
 
+  const loadPaths = useCallback(async () => {
+    if (!from || !to || (!token && !IS_LOCAL_ANALYTICS)) return;
+    const version = pathRequestVersion.current + 1;
+    pathRequestVersion.current = version;
+    setPathLoading(true);
+    setPathError('');
+    try {
+      const result = await getWebsiteAnalyticsPaths({
+        from,
+        to,
+        q: pathSearch,
+        page: pathPage,
+        pageSize: pathPageSize,
+      }, token);
+      if (pathRequestVersion.current === version) setPathData(result);
+    } catch (loadError) {
+      if (pathRequestVersion.current === version && loadError.status !== 401) {
+        setPathError(loadError.message || '页面路径读取失败。');
+      }
+    } finally {
+      if (pathRequestVersion.current === version) setPathLoading(false);
+    }
+  }, [from, to, token, pathSearch, pathPage, pathPageSize]);
+
+  useEffect(() => { setPathPage(1); }, [from, to, pathSearch]);
+  useEffect(() => { loadPaths(); }, [loadPaths]);
+  useEffect(() => {
+    setReferrerPage(1);
+    setGeoPage(1);
+  }, [from, to, selectedPath]);
+
+  const loadPathSources = useCallback(async () => {
+    if (!from || !to || !selectedPath || (!token && !IS_LOCAL_ANALYTICS)) return;
+    const version = pathSourcesRequestVersion.current + 1;
+    pathSourcesRequestVersion.current = version;
+    setPathSourcesLoading(true);
+    setPathSourcesError('');
+    try {
+      const result = await getWebsiteAnalyticsPathSources({
+        from,
+        to,
+        path: selectedPath,
+        referrerPage,
+        referrerPageSize,
+        geoPage,
+        geoPageSize,
+      }, token);
+      if (pathSourcesRequestVersion.current === version) setPathSources(result);
+    } catch (loadError) {
+      if (pathSourcesRequestVersion.current === version && loadError.status !== 401) {
+        setPathSourcesError(loadError.message || '页面来源读取失败。');
+      }
+    } finally {
+      if (pathSourcesRequestVersion.current === version) setPathSourcesLoading(false);
+    }
+  }, [from, to, token, selectedPath, referrerPage, referrerPageSize, geoPage, geoPageSize]);
+
+  useEffect(() => { loadPathSources(); }, [loadPathSources]);
+
   const daily = useMemo(() => {
     const values = new Map((visibleData?.daily || []).map(item => [item.date, item]));
     const rows = [];
@@ -117,9 +199,34 @@ function Analytics() {
     { title: 'PV', dataIndex: 'pv', key: 'pv', width: 90, render: count },
     { title: 'UV', dataIndex: 'uv', key: 'uv', width: 90, render: count },
   ];
+  const mappingPathColumns = [
+    { title: '页面路径', dataIndex: 'path', key: 'path', ellipsis: true },
+    { title: 'PV', dataIndex: 'pv', key: 'pv', width: 86, render: count },
+    { title: 'UV', dataIndex: 'uv', key: 'uv', width: 86, render: count },
+    {
+      title: '操作',
+      key: 'sources',
+      width: 112,
+      render: (_, row) => <Button type="link" size="small" disabled={selectedPath === row.path} onClick={() => selectPath(row.path)}>
+        {selectedPath === row.path ? '当前路径' : '查看来源'}
+      </Button>,
+    },
+  ];
   const referrerColumns = [
     { title: '来源域名', dataIndex: 'domain', key: 'domain', ellipsis: true, render: value => value || '直接访问' },
     { title: 'PV', dataIndex: 'pv', key: 'pv', width: 90, render: count },
+  ];
+  const pathReferrerColumns = [
+    { title: '来源域名', dataIndex: 'domain', key: 'domain', ellipsis: true, render: value => value || '直接访问' },
+    { title: 'PV', dataIndex: 'pv', key: 'pv', width: 76, render: count },
+    { title: 'UV', dataIndex: 'uv', key: 'uv', width: 76, render: count },
+  ];
+  const pathGeoColumns = [
+    { title: '国家/地区', dataIndex: 'country', key: 'country', width: 150, render: (value, row) => row.countryCode ? value + '（' + row.countryCode + '）' : value },
+    { title: '省 / 州', dataIndex: 'region', key: 'region', width: 120, render: value => value || '—' },
+    { title: '城市', dataIndex: 'city', key: 'city', width: 120 },
+    { title: 'PV', dataIndex: 'pv', key: 'pv', width: 76, render: count },
+    { title: 'UV', dataIndex: 'uv', key: 'uv', width: 76, render: count },
   ];
   const countryColumns = [
     { title: '国家/地区', dataIndex: 'country', key: 'country', render: (value, row) => row.code ? value + '（' + row.code + '）' : value },
@@ -223,6 +330,21 @@ function Analytics() {
     setSelectingRangeEndpoint(null);
     setRangeError('');
   };
+  const selectPath = value => {
+    if (value && value === selectedPath) return;
+    setSelectedPath(value);
+    setReferrerPage(1);
+    setGeoPage(1);
+    setPathSources(null);
+    setPathSourcesError('');
+  };
+  const submitPathSearch = value => {
+    const nextSearch = String(value || '').trim();
+    setPathSearchInput(String(value || ''));
+    setPathPage(1);
+    if (nextSearch !== pathSearch) selectPath('');
+    setPathSearch(nextSearch);
+  };
 
   return (
     <div className="analytics-page">
@@ -251,7 +373,7 @@ function Analytics() {
           <Button onClick={() => chooseDays(7)}>近 7 天</Button>
           <Button onClick={() => chooseDays(30)}>近 30 天</Button>
           <Button onClick={() => chooseDays(90)}>近 90 天</Button>
-          <Button icon={<ReloadOutlined />} onClick={() => { load(); loadIps(); }} loading={loading || ipLoading}>刷新</Button>
+          <Button icon={<ReloadOutlined />} onClick={() => { load(); loadIps(); loadPaths(); loadPathSources(); }} loading={loading || ipLoading || pathLoading || pathSourcesLoading}>刷新</Button>
         </Space>
         <Text className="analytics-filter-note" type="secondary">统计 xyglassaccessories.com 与 www 站点页面访问；PV 排除静态资源、API、socket 和常见爬虫。完整页面请求由 Nginx 记录（包括无 JavaScript 的首次访问），客户端路由切换由页面脚本补充；关闭 JavaScript 时的客户端内部切换无法统计。旧 combined 日志不含 Host，历史值为近似统计，且无法还原历史客户端路由；UV 按客户端 IP 去重。</Text>
       </Card>
@@ -266,7 +388,7 @@ function Analytics() {
       {data?.collector?.lastError === 'missing_host' && <Alert className="analytics-alert" type="error" showIcon message="实时 Nginx 日志缺少 Host 字段" description="为避免混入其他域名的访问，当前记录不会入库。请按 Nginx 示例在 log_format 末尾添加 $http_host，然后重新加载 Nginx。" />}
       {data?.collector?.watching && !data.collector?.healthy && data.collector?.lastError && !['waiting_for_first_log', 'missing_host'].includes(data.collector.lastError) && <Alert className="analytics-alert" type="warning" showIcon message="Nginx 访问采集暂不可用" description="采集器检测到读取或入库问题，会自动重试。" />}
       {data?.collector?.healthy && data.collector?.lastIngestAt && <Alert className="analytics-alert" type="success" showIcon message={`Nginx 日志监听正常 · 最近处理 ${data.collector.lastIngestAt}`} />}
-      {visibleData?.geoLookup?.pending > 0 && <Alert className="analytics-alert" type="info" showIcon message="IP 地域查询排队中" description={'待查 ' + count(visibleData.geoLookup.pending) + ' 个 IP；服务端每 5 分钟查询一个，明细行可立即手动查询。'} />}
+      {visibleData?.geoLookup?.pending > 0 && <Alert className="analytics-alert" type="info" showIcon message="IP 地域查询排队中" description={'待查 ' + count(visibleData.geoLookup.pending) + ' 个 IP；每天 02:05（上海时间）开始批量补查，每批 10 个，最多 450 个 IP/24 小时（含新 IP 即时查询）。'} />}
       {visibleData?.geoLookup?.pausedUntil && <Alert className="analytics-alert" type="warning" showIcon message="DB-IP 免费额度触发暂停" description={'预计恢复时间：' + moment(visibleData.geoLookup.pausedUntil).format('YYYY-MM-DD HH:mm') + '。待查 IP 会保留并自动重试。'} />}
 
       <Spin spinning={loading}>
@@ -294,7 +416,7 @@ function Analytics() {
           </Space>}
         >
           <Text type="secondary" className="analytics-filter-note">
-            系统每 5 分钟自动补查一个缺失地域的 IP；也可在明细行点“立即拉取”即时查询单个 IP。查询遵守每日安全额度。IP 会发送给 DB-IP 免费接口（HTTP），归属是网络位置估算。
+            实时 Nginx 入库发现的新 IP 会异步立即查询；存量待查 IP 每天 02:05（上海时间）起批量补查，每批 10 个、最多 450 个 IP/24 小时。明细行也支持手动查询，所有查询共用额度。IP 会发送给 DB-IP 免费接口（HTTP），归属是网络位置估算。
             {' '}<a href="https://db-ip.com" target="_blank" rel="noreferrer">IP Geolocation by DB-IP</a>
           </Text>
           {ipError && <Alert className="analytics-alert analytics-ip-alert" type="warning" showIcon message="IP 明细不可用" description={ipError} />}
@@ -364,6 +486,109 @@ function Analytics() {
             </Card>
           </Col>
         </Row>
+
+        <Card className="analytics-panel analytics-page-mapping" bordered={false} title="页面来源映射" extra={<Text type="secondary">沿用上方日期范围</Text>}>
+          <Input.Search
+            aria-label="搜索页面路径"
+            value={pathSearchInput}
+            onChange={event => {
+              setPathSearchInput(event.target.value);
+              if (!event.target.value) submitPathSearch('');
+            }}
+            onSearch={submitPathSearch}
+            allowClear
+            enterButton="搜索"
+            placeholder="输入页面路径，支持包含搜索，例如 /spanish/home"
+            maxLength={255}
+          />
+          {pathError && <Alert className="analytics-alert analytics-ip-alert" type="error" showIcon message="页面路径读取失败" description={pathError} />}
+          <Spin spinning={pathLoading}>
+            <Table
+              className="analytics-path-table"
+              size="small"
+              rowKey="path"
+              columns={mappingPathColumns}
+              dataSource={pathData?.from === from && pathData?.to === to && pathData?.search === pathSearch && pathData?.page === pathPage && pathData?.pageSize === pathPageSize ? pathData.items : []}
+              pagination={{
+                current: pathData?.page || pathPage,
+                pageSize: pathData?.pageSize || pathPageSize,
+                total: pathData?.from === from && pathData?.to === to && pathData?.search === pathSearch ? pathData?.total || 0 : 0,
+                showSizeChanger: true,
+                pageSizeOptions: ['10', '20', '50', '100'],
+                showTotal: total => '共 ' + count(total) + ' 条路径',
+                onChange: (page, pageSize) => {
+                  setPathPage(page);
+                  setPathPageSize(pageSize);
+                },
+              }}
+              rowClassName={row => row.path === selectedPath ? 'analytics-path-selected' : ''}
+              scroll={{ x: 420 }}
+              locale={{ emptyText: pathSearch ? '没有匹配的页面路径' : '所选日期暂无页面路径' }}
+            />
+          </Spin>
+
+          {selectedPath && <div className="analytics-page-source-details">
+            <Space wrap className="analytics-page-source-heading">
+              <Text strong>页面来源</Text>
+              <Tag color="blue">{selectedPath}</Tag>
+              <Text type="secondary">地域按访客当前已匹配位置统计；历史 SPA 路由来源可能不完整。</Text>
+              <Button type="link" size="small" onClick={() => selectPath('')}>收起</Button>
+            </Space>
+            {pathSourcesError && <Alert className="analytics-alert analytics-ip-alert" type="error" showIcon message="页面来源读取失败" description={pathSourcesError} />}
+            <Spin spinning={pathSourcesLoading}>
+              <Row gutter={[16, 16]}>
+                <Col xs={24} xl={12}>
+                  <Card size="small" title="来源域名" extra={<Text type="secondary">含直接访问</Text>}>
+                    <Table
+                      size="small"
+                      rowKey="domain"
+                      columns={pathReferrerColumns}
+                      dataSource={pathSources?.path === selectedPath && pathSources?.from === from && pathSources?.to === to && pathSources?.referrers?.page === referrerPage && pathSources?.referrers?.pageSize === referrerPageSize ? pathSources.referrers?.items || [] : []}
+                      pagination={{
+                        current: referrerPage,
+                        pageSize: referrerPageSize,
+                        total: pathSources?.path === selectedPath && pathSources?.from === from && pathSources?.to === to ? pathSources?.referrers?.total || 0 : 0,
+                        showSizeChanger: true,
+                        pageSizeOptions: ['10', '20', '50', '100'],
+                        showTotal: total => '共 ' + count(total) + ' 个来源',
+                        onChange: (page, pageSize) => {
+                          setReferrerPage(page);
+                          setReferrerPageSize(pageSize);
+                        },
+                      }}
+                      scroll={{ x: 330 }}
+                      locale={{ emptyText: '暂无来源域名' }}
+                    />
+                  </Card>
+                </Col>
+                <Col xs={24} xl={12}>
+                  <Card size="small" title="国家 / 城市" extra={<Text type="secondary">只含已解析地域</Text>}>
+                    <Table
+                      size="small"
+                      rowKey={row => [row.countryCode, row.region, row.city].join(':')}
+                      columns={pathGeoColumns}
+                      dataSource={pathSources?.path === selectedPath && pathSources?.from === from && pathSources?.to === to && pathSources?.geographies?.page === geoPage && pathSources?.geographies?.pageSize === geoPageSize ? pathSources.geographies?.items || [] : []}
+                      pagination={{
+                        current: geoPage,
+                        pageSize: geoPageSize,
+                        total: pathSources?.path === selectedPath && pathSources?.from === from && pathSources?.to === to ? pathSources?.geographies?.total || 0 : 0,
+                        showSizeChanger: true,
+                        pageSizeOptions: ['10', '20', '50', '100'],
+                        showTotal: total => '共 ' + count(total) + ' 个地域',
+                        onChange: (page, pageSize) => {
+                          setGeoPage(page);
+                          setGeoPageSize(pageSize);
+                        },
+                      }}
+                      scroll={{ x: 520 }}
+                      locale={{ emptyText: '暂无已解析地域' }}
+                    />
+                  </Card>
+                </Col>
+              </Row>
+            </Spin>
+          </div>}
+        </Card>
 
         <Card className="analytics-panel" bordered={false} title="设备类型">
           <div className="analytics-device-list">
